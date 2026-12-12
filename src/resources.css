@@ -1,0 +1,106 @@
+#dialog:has(#resourceEditor) {
+  width: min(820px, 94vw);
+}
+#resourceEditor {
+  padding: 0 2px;
+}
+.resourceMeta {
+  display: flex;
+  align-items: end;
+  gap: 14px;
+}
+.resourceMeta > label {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.resourceMeta select {
+  height: 34px;
+  width: 100%;
+}
+.resourceBar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 0;
+}
+.resourceBar button {
+  font-size: 12px;
+}
+.resourceGrid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.resourceGrid textarea.code,
+#resourceRender {
+  height: clamp(210px, 38vh, 420px);
+  border-radius: 7px;
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--line);
+  resize: none;
+  line-height: 1.7;
+}
+#resourceRender {
+  background: #f8f9fb;
+  overflow-wrap: anywhere;
+}
+#resourceRender code {
+  background: #edeaf8;
+  color: #7044a9;
+  padding: 1px 4px;
+  border-radius: 3px;
+}
+#resourceRender blockquote {
+  border-left: 3px solid var(--p);
+  padding-left: 12px;
+  margin: 8px 0;
+  color: var(--muted);
+}
+#resourceRender pre {
+  padding: 0;
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#resourceRender h1,
+#resourceRender h2,
+#resourceRender h3,
+#resourceRender h4 {
+  margin: 0 0 10px;
+}
+#localMock {
+  padding: 12px 0 24px;
+  max-width: 980px;
+}
+#localMock > p {
+  background: #f7f8fb;
+  padding: 10px 12px;
+  border-radius: 6px;
+  margin: 10px 0 6px;
+  overflow-wrap: anywhere;
+}
+#localMock label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 12px 0;
+}
+#localMock .resourceMeta label:first-child {
+  max-width: 130px;
+}
+#localMock #mockHeaders {
+  min-height: 60px;
+}
+#localMock .resourceBar {
+  padding-top: 0;
+}
+#localMock section {
+  gap: 10px;
+}
+#localMock section h2 {
+  flex: 1;
+}

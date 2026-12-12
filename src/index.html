@@ -1,0 +1,30 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src ws: wss: http: https:"><title>Only Post</title>
+<style>/*APP_CSS*/
+/*SHELL*/
+/*BODY_CSS*/
+/*PROTOCOL_CSS*/
+/*RESOURCES_CSS*/</style>
+
+<template id="appLogo">/*APP_LOGO*/</template>
+<div class="workspace">
+<nav id="rail"></nav>
+<aside><section><h2 id="sideTitle">接口管理</h2><button id="collapse" title="本地项目">⑂　main ﹀</button></section>
+<section><label class="search"><span id="lens"></span><input id="search" aria-label="搜索接口"></label><button class="box" id="filter" title="筛选"></button><button class="primary" id="add" title="新建">＋</button></section>
+<div id="list"></div></aside>
+<main>
+<section class="tabs"><button id="moduleTab" hidden></button><div id="tabs"></div><button id="quick" title="快捷请求 Ctrl+T">＋</button><button id="more" title="更多操作">•••</button><div class="space"></div><select id="env"></select><button id="config" title="环境管理">☰</button></section>
+<section class="bar"><div id="modes"></div><div class="space"></div><input id="name" placeholder="未命名接口" aria-label="接口名称"><button id="assist" title="AI 自动维护接口和测试">✧</button><button id="split" title="切换响应布局">◫</button><button id="star" hidden></button><button hidden id="duplicate" title="复制接口"></button><button hidden id="del" title="删除接口"></button></section>
+<section id="address"><div class="url"><select id="method"><option>GET<option>POST<option>PUT<option>DELETE<option>PATCH<option>OPTIONS<option>HEAD</select><button id="baseLink" title="当前环境前置 URL"></button><input id="url" placeholder="输入请求地址或路径，如 /api/users/{id}" spellcheck="false"></div><button class="primary" id="send">发 送</button><button class="primary" id="sendMore" title="发送选项">⌄</button><button class="box" id="save">保存</button><button class="box" id="saveOptions" aria-label="保存选项" title="保存选项">⌄</button><button class="box" id="requestMenu" title="更多操作">•••</button><button id="saveCase" hidden>保存为用例</button></section>
+<article id="upper"><div id="editor"></div><section id="panels"></section><div id="detail"></div></article>
+<div id="resize">•••</div>
+<article id="bottom"><section id="emptyHead"><strong>返回响应</strong><div class="space"></div><label>校验响应 <input type="checkbox" id="idleCheck"></label><button id="expectedCode"></button></section><div class="left"><section id="results"></section><section id="tools"></section><div id="output"><pre id="out"></pre></div></div>
+<div class="right"><section><b>校验响应</b><input type="checkbox" id="check"><div class="space"></div><button id="wide" title="收起校验面板">»</button></section><div id="stats"></div><div id="checks"></div></div></article>
+</main></div>
+<footer><button id="hide" title="切换目录">⇤</button><button id="docMode">文档模式</button><button id="debugMode">调试模式</button><div class="space"></div><span id="note">本地存储</span><button id="ai">AI 控制</button><button id="history" hidden>请求历史</button><button id="proxy">请求代理 ﹀</button><button id="cookies">Cookie 管理</button><button id="trash">回收站</button><button id="help">文档 & 快捷键</button><button id="up" title="回到顶部">⤒</button></footer>
+<dialog id="dialog"><form id="form"><section><h2 id="heading"></h2><button type="button" id="cancel">✕</button></section><div id="fields"></div><section><div class="space"></div><button class="primary" id="confirm">确定</button></section></form></dialog><div id="menu" hidden></div>
+<script>/*RESOURCES_JS*/
+/*BODY_JS*/
+/*PROTOCOL_JS*/
+/*OPENAPI*/
+/*WORKSPACE*/
+/*APP_JS*/</script></html>

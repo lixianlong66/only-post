@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1776" height="400" viewBox="0 0 444 100" role="img" aria-label="Only Post">
+<defs>
+  <linearGradient id="tile" x1="5" y1="2" x2="93" y2="100" gradientUnits="userSpaceOnUse">
+    <stop stop-color="#A16BFF"/><stop offset=".54" stop-color="#714AF3"/><stop offset="1" stop-color="#4335CF"/>
+  </linearGradient>
+  <linearGradient id="fold" x1="24" y1="83" x2="61" y2="39" gradientUnits="userSpaceOnUse">
+    <stop stop-color="#22D4FD"/><stop offset="1" stop-color="#77FFF3"/>
+  </linearGradient>
+  <linearGradient id="loop" gradientUnits="userSpaceOnUse" x1="56" y1="47" x2="27" y2="76">
+    <stop stop-color="white"/><stop offset=".65" stop-color="#F8FAFF"/><stop offset="1" stop-color="#BEC4FF"/>
+  </linearGradient>
+</defs>
+<path class="tile" fill="url(#tile)" d="M50 0C69 0 79 0 86 4Q92.5 7.5 96 14C100 21 100 31 100 50S100 79 96 86Q92.5 92.5 86 96C79 100 69 100 50 100S21 100 14 96Q7.5 92.5 4 86C0 79 0 69 0 50S0 21 4 14Q7.5 7.5 14 4C21 0 31 0 50 0Z"/>
+<g class="monogram">
+    <path fill="url(#loop)" d="M55 16C72 16 84 27 84 43C84 59 71 71 54 71H45L54 58C63 58 70 52 70 43C70 35 64 29 55 29C41 29 30 40 30 53C30 58 32 63 36 67L30 81C21 74 16 65 16 53C16 32 33 16 55 16Z"/>
+    <path fill="url(#fold)" d="M24 82L43 41Q44 39 46 39H62Q64 39 63 41L36 81Q35 83 32 83H25Q23.55 83 24 82Z"/>
+    <path fill="#fff" opacity=".27" d="M63 39.4L24.5 82.95Q23.55 83 24 82L43 41Q44 39 46 39H62Z"/>
+</g>
+<g fill="#22243A" fill-rule="evenodd" transform="translate(124 22)">
+  <path d="M26-1C41-1 52 10 52 25S41 51 26 51 0 40 0 25 11-1 26-1ZM26 9C17 9 11 16 11 25S17 41 26 41 41 34 41 25 35 9 26 9Z"/>
+  <path d="M58 13H68V18C70.5 14 75 12 80 12 89 12 94 18 94 28V50H83.5V29C83.5 24 81 21.5 76.5 21.5S68.5 24.5 68.5 30V50H58Z"/>
+  <path d="M101-2H111.5V50H101Z"/>
+  <path d="M115.5 13H127L136.5 38 145.5 13H156.5L140.5 53C137 62 132.5 65.5 124 65.5H119V56.5H123.5C127 56.5 129 55 130.5 51.5L131 50Z"/>
+  <path d="M176 0H196C208 0 215 6.5 215 17S207 34.5 195.5 34.5H187V50H176ZM187 9.5V25H195C200.5 25 204 22.5 204 17S200.5 9.5 195 9.5Z"/>
+  <path d="M236 12A20 19.5 0 1 1 236 51 20 19.5 0 1 1 236 12ZM236 21A9.6 10.5 0 1 0 236 42 9.6 10.5 0 1 0 236 21Z"/>
+  <path d="M291 18L285 24C282 21 279 20 275 20 272 20 270 21 270 23S272 26 278 27C287 29 291 32 291 39 291 46 285 51 275 51 268 51 262 48.5 258 44L264 38C267 41 271 43 275.5 43 279 43 281 42 281 40S279 37 273 36C264 34 260 31 260 24 260 17 266 12 275 12 282 12 287 14 291 18Z"/>
+  <path d="M299 3H309.5V13H319V22H309.5V36C309.5 40 311 41 314.5 41H319V50C317.5 50.5 315 50.7 313 50.7 303 50.7 299 46 299 37V22H293V13H299Z"/>
+</g>
+</svg>

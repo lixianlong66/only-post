@@ -1,0 +1,175 @@
+#bodyKinds,
+#bodyBar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+#bodyKinds {
+  min-height: 42px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 0 8px;
+}
+#bodyKinds button,
+#bodyBar button {
+  font-size: 12.5px;
+  min-height: 22px;
+  padding: 2px 7px;
+  color: #354057;
+  gap: 4px;
+}
+#bodyKinds .bodyActive {
+  color: white;
+  background: #318dfc;
+  border-radius: 14px;
+}
+#bodyKinds .bodyMime {
+  margin-left: auto;
+  gap: 14px;
+  padding-right: 0;
+}
+#bodyKinds .bodyMime b {
+  color: #00b56c;
+  font-size: 14px;
+}
+#bodyWork .bodyCode {
+  border: 1px solid #f1f2f5;
+  border-radius: 6px;
+  overflow: hidden;
+}
+#bodyBar {
+  height: 39px;
+  border-bottom: 1px solid #f1f2f5;
+  padding: 0 12px;
+}
+#bodyBar button {
+  height: 24px;
+  font-size: 12px;
+}
+#bodyBar button svg {
+  width: 14px;
+  height: 14px;
+}
+#bodyBar .bodyGen,
+#bodyBar .bodyPick,
+#bodyBar .bodyDynamic {
+  background: #f5f6f8;
+}
+#bodyBar .bodyGen:hover,
+#bodyBar .bodyPick:hover,
+#bodyBar .bodyDynamic:hover {
+  background: #ebeef3;
+}
+#bodyBar .bodyGen {
+  border-radius: 5px 0 0 5px;
+}
+#bodyBar .bodyPick {
+  margin-left: -4px;
+  border-left: 1px solid #e6e9ef;
+  border-radius: 0 5px 5px 0;
+  padding-inline: 4px;
+}
+#bodyWork .bodyCanvas {
+  height: var(--bodyEditHeight, 144px);
+  position: relative;
+  background: #fff;
+  overflow: hidden;
+  resize: none;
+  min-height: 95px;
+}
+#bodyWork .bodyCanvas:focus-within {
+  background: #fffffe;
+}
+#bodyWork #body,
+#bodyWork #bodyPaint {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  resize: none;
+  margin: 0;
+  padding: 0 10px 0 48px;
+  font:
+    13px/16px Consolas,
+    'Microsoft YaHei UI',
+    monospace;
+  letter-spacing: 0;
+  font-variant-ligatures: none;
+  white-space: pre;
+  overflow-wrap: normal;
+  tab-size: 2;
+  overflow: auto;
+  border: none;
+  box-shadow: none;
+  scrollbar-gutter: stable;
+}
+#bodyWork #body {
+  background: transparent;
+  color: transparent;
+  caret-color: #222936;
+  outline: none;
+}
+#bodyWork #body::selection {
+  background: #91bef880;
+  color: transparent;
+}
+#bodyWork #bodyPaint {
+  color: #151821;
+  pointer-events: none;
+  user-select: none;
+}
+#bodyWork #bodyPaint::-webkit-scrollbar-thumb {
+  background: none;
+}
+#bodyWork #bodyPaint > div {
+  position: relative;
+  min-height: 16px;
+}
+#bodyWork #bodyPaint > div:before {
+  content: attr(data-n);
+  color: #18769a;
+  position: absolute;
+  left: -46px;
+  width: 25px;
+  text-align: right;
+}
+#bodyWork #bodyPaint .k {
+  color: #bc1616;
+}
+#bodyWork #bodyPaint .s {
+  color: #1261ac;
+}
+#bodyWork #bodyPaint .v {
+  color: #00825e;
+}
+#bodyWork .wrapped #body,
+#bodyWork .wrapped #bodyPaint {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#bodyWork .largeBody #body {
+  color: #151821;
+  padding-left: 10px;
+}
+#bodyWork .largeBody #body::selection {
+  color: #151821;
+}
+#bodyWork .largeBody #bodyPaint {
+  display: none;
+}
+#upper:has(#bodyKinds) {
+  container-type: size;
+}
+#upper:has(#bodyKinds) #bodyWork .bodyCanvas {
+  height: calc(100cqh - 125px);
+}
+@media (max-width: 1170px) {
+  #bodyKinds {
+    gap: 1px;
+    padding: 0;
+  }
+  #bodyKinds button {
+    padding-inline: 4px;
+    font-size: 11px;
+  }
+}

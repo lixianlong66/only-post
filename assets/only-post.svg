@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 100 100" role="img" aria-label="Only Post">
+<defs>
+  <linearGradient id="tile" x1="5" y1="2" x2="93" y2="100" gradientUnits="userSpaceOnUse">
+    <stop stop-color="#A16BFF"/><stop offset=".54" stop-color="#714AF3"/><stop offset="1" stop-color="#4335CF"/>
+  </linearGradient>
+  <linearGradient id="fold" x1="24" y1="83" x2="61" y2="39" gradientUnits="userSpaceOnUse">
+    <stop stop-color="#22D4FD"/><stop offset="1" stop-color="#77FFF3"/>
+  </linearGradient>
+  <linearGradient id="loop" gradientUnits="userSpaceOnUse" x1="56" y1="47" x2="27" y2="76">
+    <stop stop-color="white"/><stop offset=".65" stop-color="#F8FAFF"/><stop offset="1" stop-color="#BEC4FF"/>
+  </linearGradient>
+</defs>
+<path class="tile" fill="url(#tile)" d="M50 0C69 0 79 0 86 4Q92.5 7.5 96 14C100 21 100 31 100 50S100 79 96 86Q92.5 92.5 86 96C79 100 69 100 50 100S21 100 14 96Q7.5 92.5 4 86C0 79 0 69 0 50S0 21 4 14Q7.5 7.5 14 4C21 0 31 0 50 0Z"/>
+<g class="monogram">
+    <path fill="url(#loop)" d="M55 16C72 16 84 27 84 43C84 59 71 71 54 71H45L54 58C63 58 70 52 70 43C70 35 64 29 55 29C41 29 30 40 30 53C30 58 32 63 36 67L30 81C21 74 16 65 16 53C16 32 33 16 55 16Z"/>
+    <path fill="url(#fold)" d="M24 82L43 41Q44 39 46 39H62Q64 39 63 41L36 81Q35 83 32 83H25Q23.55 83 24 82Z"/>
+    <path fill="#fff" opacity=".27" d="M63 39.4L24.5 82.95Q23.55 83 24 82L43 41Q44 39 46 39H62Z"/>
+</g>
+</svg>
