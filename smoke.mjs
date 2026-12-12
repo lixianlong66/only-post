@@ -11,6 +11,10 @@ const file = join(dir, 'OnlyPost', 'agent.json')
 const server = createServer(async (req, res) => {
   let data = ''
   for await (const b of req) data += b
+  if (req.url === '/delayed') {
+    server.emit('inFlight', res)
+    return
+  }
   if (req.url.startsWith('/api/users/'))
     res.end(
       JSON.stringify({
@@ -54,7 +58,9 @@ async function connect() {
   for (let i = 0; i < 100; i++) {
     try {
       const port = Number(
-        readFileSync(join(dir, 'webview', 'EBWebView', 'DevToolsActivePort'), 'utf8').split('\n')[0],
+        readFileSync(join(dir, 'webview', 'EBWebView', 'DevToolsActivePort'), 'utf8').split(
+          '\n',
+        )[0],
       )
       const targets = await (await fetch('http://127.0.0.1:' + port + '/json/list')).json()
       const socket = new WebSocket(targets.find((t) => t.type === 'page').webSocketDebuggerUrl)
@@ -78,13 +84,16 @@ async function connect() {
                 expression === 'screenshot-agent' ? 'target/agent.png' : 'target/preview.png',
                 Buffer.from(v.result.data, 'base64'),
               )
-            if (v.result.exceptionDetails) throw Error(v.result.exceptionDetails.exception.description)
+            if (v.result.exceptionDetails)
+              throw Error(v.result.exceptionDetails.exception.description)
             return v.result.result.value
           }
         }
       }
       if (
-        await run('typeof receive==="function" && document.getElementById("list").textContent.length>0')
+        await run(
+          'typeof receive==="function" && document.getElementById("list").textContent.length>0',
+        )
       )
         return run
       socket.close()
@@ -113,7 +122,10 @@ async function call(name, args = {}, expected = 200) {
 try {
   cfg = await start()
   const ui = await connect()
-  assert.equal(await ui("document.querySelector('#rail .logo svg').getBoundingClientRect().width"), 40)
+  assert.equal(
+    await ui("document.querySelector('#rail .logo svg').getBoundingClientRect().width"),
+    40,
+  )
   assert.equal(await ui("document.querySelectorAll('#rail .brand .monogram path').length"), 3)
   await ui("document.querySelector('#rail .brand').click()")
   const prompt = await ui("document.getElementById('agentPrompt').value")
@@ -216,7 +228,13 @@ try {
             asserts: 'code=0',
             after: 'userId=data.id',
             cases: [
-              { name: '正常查询', path: { id: '1001' }, query: 'tenant=dev', body: '', headers: '' },
+              {
+                name: '正常查询',
+                path: { id: '1001' },
+                query: 'tenant=dev',
+                body: '',
+                headers: '',
+              },
             ],
           },
         })
@@ -231,7 +249,10 @@ try {
   await ui2("document.getElementById('send').click()")
   await pause(400)
   assert.equal(await ui2('env().vars.userId'), '1001')
-  assert.equal(await ui2("document.getElementById('checks').textContent.includes('✓ code = 0')"), true)
+  assert.equal(
+    await ui2("document.getElementById('checks').textContent.includes('✓ code = 0')"),
+    true,
+  )
   await ui2('screenshot')
   await ui2(
     "const fill=(el,v)=>{el.value=v;el.dispatchEvent(new Event('input'))}; const rowInputs=document.querySelectorAll('#detail table:first-of-type tbody tr:nth-child(2) input');fill(rowInputs[1],'q');fill(rowInputs[2],'a b')",
@@ -247,7 +268,10 @@ try {
   await pause(250)
   assert.equal((await call('get_request', { id: last })).extra.cases.length, 2)
   await ui2("document.querySelector('#modes button:nth-child(3)').click()")
-  assert.equal(await ui2("document.getElementById('editor').textContent.includes('请求参数')"), true)
+  assert.equal(
+    await ui2("document.getElementById('editor').textContent.includes('请求参数')"),
+    true,
+  )
   await ui2(
     "document.querySelector('#modes button:nth-child(2)').click();fill(document.getElementById('description'),'按编号查询用户');document.getElementById('save').click()",
   )
@@ -256,6 +280,35 @@ try {
   console.log(
     'PASS: environment, relative URL, path, assertions, extraction, query, tabs, cases, docs and editing',
   )
+  const delayed = await call('create_request', {
+    name: 'delayed',
+    url: 'http://127.0.0.1:' + server.address().port + '/delayed',
+  })
+  const waiting = once(server, 'inFlight')
+  const job = call('send_request', delayed)
+  const [res] = await waiting
+  try {
+    await call('update_request', { ...delayed, name: 'during network' })
+    assert.equal((await call('get_request', delayed)).name, 'during network')
+  } finally {
+    res.end('done')
+  }
+  assert.equal((await job).body, 'done')
+  await call('delete_request', delayed)
+  await ui2('exportData()')
+  await pause(250)
+  const exported = await ui2("JSON.parse($('backup').value)")
+  assert.ok(
+    exported.some((r) => r.extra?.cases?.length === 2 && r.extra.description === '按编号查询用户'),
+  )
+  assert.ok(exported.some((r) => r.headers === 'X-Test: ok' && r.body === '中文'))
+  await ui2(
+    "$('dialog').close();runSuite();Array.from(document.querySelectorAll('#suite input')).at(-1).checked=true;$('confirm').click()",
+  )
+  await pause(650)
+  assert.ok(await ui2("!!document.querySelector('#suiteResults .ok')"))
+  await ui2("$('dialog').close()")
+  console.log('PASS: writes during network I/O, full JSON export and suite execution')
   for (let key of more) await call('delete_request', { id: key })
   await call('delete_request', { id })
   await call('get_request', { id }, 404)

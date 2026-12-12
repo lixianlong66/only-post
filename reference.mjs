@@ -11,6 +11,15 @@ const file = join(dir, 'OnlyPost', 'agent.json')
 const server = createServer(async (req, res) => {
   let data = ''
   for await (const b of req) data += b
+  if (req.url === '/api/tags') return res.end(JSON.stringify({ models: [{ name: 'mock-local' }] }))
+  if (req.url === '/api/chat') {
+    server.lastNamingRequest = { headers: req.headers, body: JSON.parse(data) }
+    return res.end(
+      JSON.stringify({
+        message: { content: JSON.stringify({ names: ['tenantKey', 'tenant_key'] }) },
+      }),
+    )
+  }
   if (req.url.startsWith('/api/users/'))
     res.end(
       JSON.stringify({
@@ -54,7 +63,9 @@ async function connect() {
   for (let i = 0; i < 100; i++) {
     try {
       const port = Number(
-        readFileSync(join(dir, 'webview', 'EBWebView', 'DevToolsActivePort'), 'utf8').split('\n')[0],
+        readFileSync(join(dir, 'webview', 'EBWebView', 'DevToolsActivePort'), 'utf8').split(
+          '\n',
+        )[0],
       )
       const targets = await (await fetch('http://127.0.0.1:' + port + '/json/list')).json()
       const socket = new WebSocket(targets.find((t) => t.type === 'page').webSocketDebuggerUrl)
@@ -74,14 +85,44 @@ async function connect() {
           const v = JSON.parse(msg.data)
           if (v.id === seq) {
             if (capture)
-              return writeFileSync('target/' + expression + '.png', Buffer.from(v.result.data, 'base64'))
-            if (v.result.exceptionDetails) throw Error(v.result.exceptionDetails.exception.description)
+              return writeFileSync(
+                'target/' + expression + '.png',
+                Buffer.from(v.result.data, 'base64'),
+              )
+            if (v.result.exceptionDetails)
+              throw Error(v.result.exceptionDetails.exception.description)
             return v.result.result.value
           }
         }
       }
+      run.dropFile = async (files, x = 640, y = 375) => {
+        for (const type of ['dragEnter', 'dragOver', 'drop']) {
+          const id = ++seq
+          socket.send(
+            JSON.stringify({
+              id,
+              method: 'Input.dispatchDragEvent',
+              params: {
+                type,
+                x,
+                y,
+                data: { items: [], files, dragOperationsMask: 1 },
+              },
+            }),
+          )
+          for (;;) {
+            const [msg] = await once(socket, 'message')
+            const reply = JSON.parse(msg.data)
+            if (reply.id !== id) continue
+            if (reply.error) throw Error(reply.error.message)
+            break
+          }
+        }
+      }
       if (
-        await run('typeof receive==="function" && document.getElementById("list").textContent.length>0')
+        await run(
+          'typeof receive==="function" && document.getElementById("list").textContent.length>0',
+        )
       )
         return run
       socket.close()
@@ -127,7 +168,12 @@ try {
       method: 'POST',
       headers: 'Content-Type: application/json\nCookie: local=example',
       body: JSON.stringify({ keyword: '生产' }, null, 2),
-      extra: { module: fixture, after: 'token=data.token', bodyType: 'JSON', cases: [{ name: '成功' }] },
+      extra: {
+        module: fixture,
+        after: 'token=data.token',
+        bodyType: 'JSON',
+        cases: [{ name: '成功' }],
+      },
     })
   }
   await pause(250)
@@ -222,12 +268,24 @@ try {
   assert.ok(await ui("!!document.getElementById('mockRun')"))
   await ui("document.getElementById('mockRun').click()")
   assert.equal(await ui('t.result.status'), '200')
+  const fields = process.argv.includes('--fields')
+  if (fields) await (await import('./field-test.mjs')).verifyFields({ ui, call, dir, server })
   await stop()
   cfg = await start()
   const ui2 = await connect()
+  if (fields) await (await import('./field-test.mjs')).verifyRestart(ui2)
   assert.ok(
-    await ui2("cfg.modules.includes('新模块') && cfg.resources.length===3 && db.some(r=>r.extra.quick)"),
+    await ui2(
+      "cfg.modules.includes('新模块') && cfg.resources.filter(x=>x.module!=='DropModule').length===3 && db.some(r=>r.extra.quick)",
+    ),
   )
+  if (process.argv.includes('--projects')) {
+    const test = await import('./project-test.mjs')
+    await test.verifyProjects({ ui: ui2, call, dir, file, cfg })
+    await stop()
+    cfg = await start()
+    await test.verifyProjectRestart(await connect(), call, cfg)
+  }
   console.log(
     'PASS: two reference states, 13 create actions, body toolbar, module resources, quick save, cURL, Mock panel, restart',
   )

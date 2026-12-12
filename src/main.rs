@@ -16,7 +16,9 @@ use tao::{
 };
 mod agent;
 mod core_api;
+mod projects;
 mod spec;
+mod storage;
 use tiny_http::Request;
 fn token() -> String {
     let mut b = [0; 16];
@@ -47,6 +49,11 @@ fn http(r: &V) -> io::Result<V> {
         "--compressed",
         "--suppress-connect-headers",
     ]);
+    if r["extra"]["localNaming"] == true
+        && core_api::text(r, "url").starts_with("http://127.0.0.1:11434/api/")
+    {
+        c.args(["--noproxy", "127.0.0.1"]);
+    }
     if let Some(proxy) = r["extra"]["proxy"].as_str().filter(|p| !p.is_empty()) {
         if !["http://", "https://", "socks5://", "socks5h://"]
             .iter()
@@ -193,32 +200,6 @@ fn parse_response(stdout: &[u8]) -> io::Result<V> {
         json!({"status":parts.next(),"seconds":parts.next(),"size":parts.next(),"headers":headers,"body":body}),
     )
 }
-fn save_json(path: &Path, value: &[u8]) -> io::Result<()> {
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, value)?;
-    fs::rename(tmp, path)
-}
-
-fn settings(path: &Path, operation: &str, args: &V) -> io::Result<V> {
-    let obj = match operation {
-        "load_settings" => match fs::read(path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => json!({}),
-            Err(e) => return Err(e),
-        },
-        "save_settings" => args.clone(),
-        _ => return Err(io::Error::other("未知设置操作")),
-    };
-    if !obj.is_object() {
-        return Err(io::Error::other("设置必须为 JSON 对象"));
-    }
-    if operation == "save_settings" {
-        save_json(path, &serde_json::to_vec(&obj)?)?;
-        return Ok(json!({"ok":true}));
-    }
-    Ok(obj)
-}
-
 fn interpolate(input: &str, values: &V, path: bool) -> io::Result<String> {
     let (open, close) = if path { ("{", "}") } else { ("{{", "}}") };
     let mut output = String::new();
@@ -297,62 +278,148 @@ fn resolve_agent(mut request: V, config: &V) -> io::Result<V> {
     Ok(request)
 }
 
-fn manage(db: &mut Vec<V>, name: &str, a: &V) -> io::Result<V> {
-    let bad = |s: &str| io::Error::other(s.to_owned());
-    if name == "list_requests" {
-        return Ok(V::Array(db.iter().map(|r|json!({"id":r["id"],"name":r["name"],"group":r["group"],"module":r["extra"]["module"].as_str().unwrap_or("默认模块"),"quick":r["extra"]["quick"]==true,"method":r["method"],"url":r["url"]})).collect()));
+fn edit_request(current: Option<V>, a: &V) -> io::Result<V> {
+    let bad = |msg: &str| core_api::err(msg);
+    let mut r=current.unwrap_or_else(||json!({"id":token(),"name":"","group":"默认分组","method":"GET","url":"","headers":"","body":""}));
+    for f in ["name", "group", "method", "url", "headers", "body"] {
+        if let Some(v) = a.get(f) {
+            r[f] = json!(v.as_str().ok_or(bad("字段必须是字符串"))?);
+        }
     }
-    let mut next = db.clone();
-    let mut r = if name == "create_request" {
-        json!({"id":token(),"name":"","group":"默认分组","method":"GET","url":"","headers":"","body":""})
-    } else {
-        let i = next
+    if let Some(extra) = a.get("extra") {
+        if !extra.is_object() {
+            return Err(bad("extra 必须为 JSON 对象"));
+        }
+        r["extra"] = extra.clone();
+    }
+    if !matches!(
+        r["method"].as_str().unwrap_or_default(),
+        "GET" | "PUT" | "POST" | "DELETE" | "PATCH" | "OPTIONS" | "HEAD"
+    ) {
+        return Err(bad("请求方法无效"));
+    }
+    let url = r["url"].as_str().unwrap_or_default();
+    if r["name"].as_str().unwrap_or_default().trim().is_empty()
+        || !["http://", "https://", "/", "{{"]
             .iter()
-            .position(|r| r["id"] == a["id"])
-            .ok_or(bad("接口不存在"))?;
-        if name == "get_request" {
-            return Ok(next[i].clone());
-        }
-        if !matches!(name, "delete_request" | "update_request") {
-            return Err(bad("未知操作"));
-        }
-        next.remove(i)
-    };
-    if name != "delete_request" {
-        for f in ["name", "group", "method", "url", "headers", "body"] {
-            if let Some(v) = a.get(f) {
-                r[f] = json!(v.as_str().ok_or(bad("字段必须是字符串"))?);
-            }
-        }
-        if let Some(extra) = a.get("extra") {
-            if !extra.is_object() {
-                return Err(bad("extra 必须为 JSON 对象"));
-            }
-            r["extra"] = extra.clone();
-        }
-        if !matches!(
-            r["method"].as_str().unwrap(),
-            "GET" | "PUT" | "POST" | "DELETE" | "PATCH" | "OPTIONS" | "HEAD"
-        ) {
-            return Err(bad("请求方法无效"));
-        }
-        let url = r["url"].as_str().unwrap();
-        if r["name"].as_str().unwrap().trim().is_empty()
-            || !["http://", "https://", "/", "{{"]
-                .iter()
-                .any(|prefix| url.starts_with(prefix))
-        {
-            return Err(bad("请填写名称和 HTTP(S) 地址、相对路径或环境变量 URL"));
-        }
-        next.insert(0, r.clone());
+            .any(|prefix| url.starts_with(prefix))
+    {
+        return Err(bad("请填写名称和 HTTP(S) 地址、相对路径或环境变量 URL"));
     }
-
-    *db = next;
-    Ok(json!({"id":r["id"]}))
+    Ok(r)
 }
+
 enum Msg {
     Call(V, Option<Request>),
-    Done(V, Option<Request>, V),
+    Failed(String),
+    Render(String),
+}
+type Proxy = tao::event_loop::EventLoopProxy<Msg>;
+fn respond(proxy: &Proxy, v: V, s: Option<Request>, out: io::Result<V>, event: V) {
+    let ai = s.is_some();
+    let n = core_api::text(&v, "name");
+    let mut result = out.unwrap_or_else(|e| json!({"error":e.to_string()}));
+    if let Some(request) = s {
+        if event.is_null() && !matches!(n, "send_request" | "run_case") {
+            thread::spawn(move || agent::finish(request, result));
+            return;
+        }
+        let ui = if matches!(n, "send_request" | "run_case") {
+            result.clone()
+        } else {
+            json!({"id":result["id"],"module":result["module"]})
+        };
+        thread::spawn(move || agent::finish(request, result));
+        result = ui;
+    }
+    let mut data = json!({"name":n,"ticket":v["ticket"],"session":v["session"],"id":v["arguments"]["id"],"ai":ai});
+    data["result"] = result;
+    data["delta"] = event;
+    let encoded = V::String(data.to_string());
+    let _ = proxy.send_event(Msg::Render(format!("JSON.parse({encoded})")));
+}
+fn worker(
+    dir: std::path::PathBuf,
+    proxy: Proxy,
+    rx: std::sync::mpsc::Receiver<(V, Option<Request>)>,
+    api: agent::Api,
+) {
+    let mut projects = match projects::Projects::load(&dir) {
+        Ok(store) => store,
+        Err(e) => {
+            let _ = proxy.send_event(Msg::Failed(format!(
+                "无法打开 {} 中的工作区。请保留原件，检查文件、权限或恢复备份后重试。\n{e}",
+                dir.display()
+            )));
+            return;
+        }
+    };
+    if std::env::args().any(|a| a == "--enable-agent") {
+        let _ = api.set_enabled(true, &projects.id);
+    }
+    for (mut v, s) in rx {
+        if s.is_some() {
+            v["session"] = json!(projects.session);
+        } else if v["session"] != projects.session && v["name"] != "bootstrap" {
+            respond(
+                &proxy,
+                v,
+                s,
+                Err(core_api::err("项目已切换，请重试")),
+                V::Null,
+            );
+            continue;
+        }
+        let n = core_api::text(&v, "name");
+        let a = &v["arguments"];
+        if let Some(req) = s.as_ref() {
+            let guard = api.auth.lock().unwrap();
+            if !guard.as_ref().is_some_and(|key| {
+                req.headers()
+                    .iter()
+                    .any(|h| h.field.equiv("Authorization") && h.value.as_str() == key)
+            }) {
+                drop(guard);
+                agent::revoked(s.unwrap());
+                continue;
+            }
+        }
+        if matches!(n, "send_request" | "run_case") {
+            let case = (n == "run_case").then(|| core_api::text(a, "name").to_owned());
+            let snapshot = if s.is_none() && case.is_none() {
+                Ok((a.clone(), V::Null))
+            } else {
+                projects.store.network(core_api::text(a, "id"))
+            };
+            let tx = proxy.clone();
+            thread::spawn(move || {
+                let out = snapshot.and_then(|(r, cfg)| {
+                    if let Some(name) = case {
+                        core_api::run_case(r, &name, &cfg)
+                    } else if s.is_some() {
+                        resolve_agent(r, &cfg).and_then(|req| http(&req))
+                    } else {
+                        http(&r)
+                    }
+                });
+                respond(&tx, v, s, out, V::Null)
+            });
+        } else {
+            let out = if n == "toggle" && s.is_none() {
+                let enabled = api.auth.lock().unwrap().is_some();
+                api.set_enabled(!enabled, &projects.id).map(|_| V::Null)
+            } else {
+                projects.execute(n, a)
+            };
+            if out.is_ok() && matches!(n, "project_open" | "project_create") {
+                // Revoke before dequeuing even one command for the new store.
+                let _ = api.set_enabled(false, &projects.id);
+            }
+            let event = projects.store.event.take();
+            respond(&proxy, v, s, out, event);
+        }
+    }
+    let _ = api.set_enabled(false, "");
 }
 fn main() {
     let dir = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join("OnlyPost");
@@ -361,7 +428,7 @@ fn main() {
     if lock.try_lock().is_err() {
         return;
     }
-    let mut store = core_api::Store::load(&dir).expect("无法读取本地工作区");
+
     let el = EventLoopBuilder::<Msg>::with_user_event().build();
     let proxy = el.create_proxy();
     let ui = proxy.clone();
@@ -390,6 +457,10 @@ fn main() {
                 .replace("/*PROTOCOL_JS*/", include_str!("protocol.js"))
                 .replace("/*OPENAPI*/", include_str!("openapi.js"))
                 .replace("/*WORKSPACE*/", include_str!("workspace.js"))
+                .replace("/*FIELDS_CSS*/", include_str!("fields.css"))
+                .replace("/*FIELDS_JS*/", include_str!("fields.js"))
+                .replace("/*PROJECTS_CSS*/", include_str!("projects.css"))
+                .replace("/*PROJECTS_JS*/", include_str!("projects.js"))
                 .replace("/*APP_JS*/", include_str!("app.js")),
         )
         .with_ipc_handler(move |m| {
@@ -400,82 +471,50 @@ fn main() {
         .build(&window)
         .unwrap();
     let api = agent::Api::new(dir.join("agent.json"), net);
-    let mut enabled = std::env::args().any(|a| a == "--enable-agent");
-    api.set_enabled(enabled).unwrap();
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let auth = api.auth.clone();
+    let _ = api.set_enabled(false, "");
+    let mut worker = Some((tx, thread::spawn(move || worker(dir, proxy, rx, api))));
+    let mut startup_error = None;
+    fn show_error(web: &wry::WebView, error: &str) {
+        let _=web.evaluate_script(&format!("document.body.textContent={};document.body.style.cssText='display:block;padding:40px;white-space:pre-wrap'",json!(error)));
+    }
     el.run(move |ev, _, flow| {
         let _keep = (&lock, &window);
         *flow = ControlFlow::Wait;
-        let (v, s, result) = match ev {
+        match ev {
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                let _ = api.set_enabled(false);
+                if let Some((sender, handle)) = worker.take() {
+                    drop(sender);
+                    let _ = handle.join();
+                }
                 *flow = ControlFlow::Exit;
-                return;
+            }
+            Event::UserEvent(Msg::Failed(error)) => {
+                show_error(&web, &error);
+                startup_error = Some(error);
             }
             Event::UserEvent(Msg::Call(v, s)) => {
-                let n = v["name"].as_str().unwrap_or("");
-                let a = &v["arguments"];
-                let res = if s.is_some() && !enabled {
-                    Err(io::Error::other("AI 控制未开启"))
-                } else if s.is_none() && n == "toggle" {
-                    api.set_enabled(!enabled).map(|_| {
-                        enabled = !enabled;
-                        V::Null
-                    })
-                } else if s.is_none() && matches!(n, "load_settings" | "save_settings") {
-                    store.execute(n,a)
-                } else if matches!(n,"send_request"|"run_case") {
-                    let req = if s.is_none() && n=="send_request" {
-                        Some(a.clone())
-                    } else {
-                        store.db.iter().find(|r| r["id"] == a["id"]).cloned()
-                    };
-                    if let Some(r) = req {
-                        let tx = proxy.clone();
-                        let config_file = store.cfg.clone();let case=if n=="run_case"{Some(core_api::text(a,"name").to_string())}else{None};
-                        thread::spawn(move || {
-                            let out=if let Some(name)=case{core_api::run_case(r,&name,&config_file)}else if s.is_some(){resolve_agent(r,&config_file).and_then(|req|http(&req))}else{http(&r)}
-                                .unwrap_or_else(|e| json!({"error":e.to_string()}));
-                            let _ = tx.send_event(Msg::Done(v, s, out));
-                        });
-                        return;
-                    } else {
-                        Err(io::Error::other("接口不存在"))
-                    }
-                } else {
-                    store.execute(n,a)
-                };
-                (v, s, res.unwrap_or_else(|e| json!({"error":e.to_string()})))
+                if let Some(error) = &startup_error {
+                    show_error(&web, error);
+                    return;
+                }
+                if let Some((tx, _)) = &worker {
+                    let _ = tx.send((v, s));
+                }
             }
-            Event::UserEvent(Msg::Done(v, s, out)) => (v, s, out),
-            _ => return,
-        };
-        let ai = s.is_some();
-        if let Some(request) = s {
-            let reply = result.clone();
-            thread::spawn(move || agent::finish(request, reply));
+            Event::UserEvent(Msg::Render(data)) => {
+                let enabled = auth.lock().unwrap().is_some();
+                let _ = web.evaluate_script(&format!("receive({data},{enabled})"));
+            }
+            _ => (),
         }
-        if ai && !enabled {
-            return;
-        }
-        let data = json!({
-        "name": v["name"],
-        "ticket": v["ticket"],
-        "id": v["arguments"]["id"],
-        "result": result,
-        "db": store.db,
-        "workspace": if v["name"]=="save_settings"||core_api::TOOLS.iter().any(|t|v["name"]==t.0){Some(&store.cfg)}else{None},
-        "ai": ai,
-        "enabled": enabled
-        });
-        // Parse as JSON so arbitrary keys such as __proto__ stay plain data.
-        let encoded = V::String(data.to_string());
-        let _ = web.evaluate_script(&format!("receive(JSON.parse({encoded}))"));
     });
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -520,48 +559,11 @@ mod tests {
         assert!(v[3].parse::<u32>().unwrap() < 1000000);
     }
     #[test]
-    fn metadata_and_settings_roundtrip() {
-        let dir = std::env::temp_dir().join(format!("onlypost-{}", token()));
-        fs::create_dir(&dir).unwrap();
-        let path = dir.join("requests.json");
-        let mut db = vec![];
+    fn metadata_roundtrip() {
         let extra = json!({"tags":["客户"],"cases":[{"query":{"page":2}}]});
-        let created = manage(
-            &mut db,
-            "create_request",
-            &json!({"name":"列表","url":"https://example.org","extra":extra}),
-        )
-        .unwrap();
-        manage(
-            &mut db,
-            "update_request",
-            &json!({"id":created["id"],"name":"用户列表"}),
-        )
-        .unwrap();
-        save_json(&path, &serde_json::to_vec(&db).unwrap()).unwrap();
-        db = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        assert_eq!(
-            manage(&mut db, "get_request", &created).unwrap()["extra"],
-            extra
-        );
-        assert!(
-            manage(
-                &mut db,
-                "update_request",
-                &json!({"id":created["id"],"extra":false})
-            )
-            .is_err()
-        );
-        let file = dir.join("settings.json");
-        assert_eq!(
-            settings(&file, "load_settings", &V::Null).unwrap(),
-            json!({})
-        );
-        settings(&file, "save_settings", &extra).unwrap();
-        assert!(settings(&file, "save_settings", &V::Null).is_err());
-        assert_eq!(settings(&file, "load_settings", &V::Null).unwrap(), extra);
-        fs::remove_file(path).unwrap();
-        fs::remove_file(file).unwrap();
-        fs::remove_dir(dir).unwrap();
+        let row = edit_request(None, &json!({"name":"A","url":"/demo","extra":extra})).unwrap();
+        let edited = edit_request(Some(row), &json!({"name":"B"})).unwrap();
+        assert_eq!(edited["extra"], extra);
+        assert!(edit_request(Some(edited), &json!({"extra":false})).is_err());
     }
 }

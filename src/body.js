@@ -16,7 +16,9 @@ function requestBodyKind(r) {
   const type = bodyContentType(r).split(';')[0].toLowerCase()
   if (Object.hasOwn(bodyMime, r.extra?.bodyType)) return r.extra.bodyType
   if (type.endsWith('+json')) return 'JSON'
-  return Object.keys(bodyMime).find((k) => type && bodyMime[k] === type) || (r.body ? 'Text' : 'none')
+  return (
+    Object.keys(bodyMime).find((k) => type && bodyMime[k] === type) || (r.body ? 'Text' : 'none')
+  )
 }
 function prepareBody(r, resolved) {
   const type = r.extra?.bodyType
@@ -38,6 +40,7 @@ function bodyIcon(k) {
   )
 }
 function chooseBodyFile(callback) {
+  const sourceTab = t
   const input = document.createElement('input')
   input.type = 'file'
   input.onchange = () => {
@@ -46,7 +49,8 @@ function chooseBodyFile(callback) {
     if (file.size > 4 * 1024 * 1024) return alert('请选择不超过 4 MiB 的文件')
     const reader = new FileReader()
     reader.onerror = () => note('读取文件失败')
-    reader.onload = () => callback(file.name, String(reader.result).split(',')[1] || '')
+    reader.onload = () =>
+      sourceTab === t && callback(file.name, String(reader.result).split(',')[1] || '')
     reader.readAsDataURL(file)
   }
   input.click()
@@ -239,7 +243,9 @@ function bodyFormatXML(src) {
     node.append(doc.createTextNode('\n' + indent))
   }
   format(doc.documentElement, '')
-  return (src.match(/^\s*<\?xml[^?]*\?>\s*/)?.[0] || '') + new XMLSerializer().serializeToString(doc)
+  return (
+    (src.match(/^\s*<\?xml[^?]*\?>\s*/)?.[0] || '') + new XMLSerializer().serializeToString(doc)
+  )
 }
 function bodyEditor(work, r, a, kind) {
   work.innerHTML =
@@ -285,9 +291,9 @@ function bodyEditor(work, r, a, kind) {
   function highlight() {
     paint.querySelector('.cursorLine')?.classList.remove('cursorLine')
     if (input.value.length < 130000)
-      paint.children[input.value.slice(0, input.selectionStart).split('\n').length - 1]?.classList.add(
-        'cursorLine',
-      )
+      paint.children[
+        input.value.slice(0, input.selectionStart).split('\n').length - 1
+      ]?.classList.add('cursorLine')
   }
   input.addEventListener('selectionchange', highlight)
   input.addEventListener('focus', highlight)
@@ -333,13 +339,19 @@ function bodyEditor(work, r, a, kind) {
   function format() {
     try {
       write(
-        kind === 'XML' ? bodyFormatXML(input.value) : JSON.stringify(JSON.parse(input.value), null, 2),
+        kind === 'XML'
+          ? bodyFormatXML(input.value)
+          : JSON.stringify(JSON.parse(input.value), null, 2),
       )
     } catch (e) {
       note('格式化失败 · ' + e.message)
     }
   }
   function generate(model) {
+    if (!loadedModules.has(moduleOf(r)) && models.length)
+      return withResources(moduleOf(r), () => {
+        if (input.isConnected) generate(model)
+      })
     try {
       let obj
       if (model) {
@@ -374,7 +386,9 @@ function bodyEditor(work, r, a, kind) {
       note('自动生成失败 · ' + e.message)
     }
   }
-  const models = (cfg.resources || []).filter((m) => m.kind === '数据模型' && m.module === moduleOf(r))
+  const models = (cfg.resources || []).filter(
+    (m) => m.kind === '数据模型' && m.module === moduleOf(r),
+  )
   btn(
     bar,
     bodyIcon('refresh') + '自动生成',
@@ -391,8 +405,10 @@ function bodyEditor(work, r, a, kind) {
         [
           '从 JSON Schema 生成',
           () =>
-            modal('从 JSON Schema 生成', area('bodySchema', '{}'), () =>
-              write(JSON.stringify(resourceSample(JSON.parse(val('bodySchema'))), null, 2)),
+            withResources(moduleOf(r), () =>
+              modal('从 JSON Schema 生成', area('bodySchema', '{}'), () =>
+                write(JSON.stringify(resourceSample(JSON.parse(val('bodySchema'))), null, 2)),
+              ),
             ),
         ],
       ]),
@@ -408,7 +424,10 @@ function bodyEditor(work, r, a, kind) {
         ['UUID · {{uuid}}', () => dynamic('{{uuid}}', 'uuid')],
         ['当前日期 · {{date}}', () => dynamic('{{date}}', 'date')],
         ['随机整数 · {{randomInt}}', () => dynamic('{{randomInt}}', 'randomInt')],
-        ...Object.keys(env().vars).map((k) => ['环境变量 · ' + k, () => dynamic('{{' + k + '}}', k)]),
+        ...Object.keys(env().vars).map((k) => [
+          '环境变量 · ' + k,
+          () => dynamic('{{' + k + '}}', k),
+        ]),
       ]),
     'bodyDynamic',
   )

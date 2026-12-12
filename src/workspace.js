@@ -59,8 +59,7 @@ function moduleOverview(name) {
 function newModule() {
   ask('新建模块', '', (n) => {
     if (moduleNames().includes(n)) throw Error('模块名称已存在')
-    cfg.modules.push(n)
-    persist()
+    call('create_module', { name: n })
     switchSide('接口管理')
     note('已创建模块 ' + n)
   })
@@ -68,7 +67,11 @@ function newModule() {
 function foldersOf(module) {
   if (module === '默认模块') return cfg.folders
   if (!Object.hasOwn(cfg.moduleFolders, module))
-    Object.defineProperty(cfg.moduleFolders, module, { enumerable: true, writable: true, value: [] })
+    Object.defineProperty(cfg.moduleFolders, module, {
+      enumerable: true,
+      writable: true,
+      value: [],
+    })
   return cfg.moduleFolders[module]
 }
 function editDirectory(module, old = '', prefix = '') {
@@ -80,38 +83,28 @@ function editDirectory(module, old = '', prefix = '') {
       .join('/')
     let folders = foldersOf(module),
       rows = db.filter((r) => moduleOf(r) === module)
-    if (!name || name === '默认分组' || folders.includes(name) || rows.some((r) => r.group === name))
+    if (
+      !name ||
+      name === '默认分组' ||
+      folders.includes(name) ||
+      rows.some((r) => r.group === name)
+    )
       throw Error('请输入未使用的目录名称')
     const inside = (g) => g === old || g.startsWith(old + '/')
     if (old) {
       if (tabs.some((x) => moduleOf(x.data) === module && inside(x.data.group) && x.dirty))
         throw Error('请先保存目录中的草稿')
-      for (let i = 0; i < folders.length; i++)
-        if (inside(folders[i])) folders[i] = name + folders[i].slice(old.length)
-      for (let r of rows.filter((r) => inside(r.group)))
-        moveRequest(r, module, name + r.group.slice(old.length))
     }
-    if (!folders.includes(name)) folders.push(name)
     fold.delete('module:' + module)
     fold.delete('api:' + module)
-    persist()
-    tree()
+    call(old ? 'move_folder' : 'create_folder', { module, name: old || name, newName: name })
   })
 }
 function moveRequest(r, module, group, quick = false) {
   if (!r) return
-  let x = tabs.find((z) => z.data.id === r.id)
-  if (x?.dirty) return note('请先保存接口草稿')
-  let extra = { ...r.extra, module, quick }
-  call('update_request', { id: r.id, group, extra }, (res) => {
-    if (res.error) return
-    if (x) {
-      x.data.group = group
-      Object.assign(x.data.extra, { module, quick })
-      x.base = JSON.stringify(byId(r.id))
-    }
-    draw()
-    note('已移动到 ' + module + ' / ' + group)
+  if (tabs.some((z) => z.data.id === r.id && z.dirty)) return note('请先保存接口草稿')
+  call('move_request', { id: r.id, expectedRev: r.rev, group, module, quick }, (res) => {
+    if (!res.error) note('已移动到 ' + module + ' / ' + group)
   })
 }
 function dropZone(el, module, group, quick = false) {
@@ -128,6 +121,7 @@ function dropZone(el, module, group, quick = false) {
     moveRequest(byId(e.dataTransfer.getData('application/only-post')), module, group, quick)
   }
 }
+const visibleCounts = new Map()
 function drawDirectory(rows, row, match, q) {
   const toggle = (set, key) => {
     if (set.has(key)) set.delete(key)
@@ -136,6 +130,15 @@ function drawDirectory(rows, row, match, q) {
   }
   const arrow = (open) => '<small class="arrow">' + (open ? '▾' : '▸') + '</small>'
   const filtered = q || filter || side !== '接口管理'
+  function leaves(items, depth, key) {
+    const count = visibleCounts.get(key) || 100
+    items.slice(0, count).forEach((r) => leaf(r, depth))
+    if (items.length > count)
+      row('显示更多（剩余 ' + (items.length - count) + '）', depth, () => {
+        visibleCounts.set(key, count + 100)
+        tree()
+      })
+  }
   function leaf(r, depth) {
     const cs = Array.isArray(r.extra?.cases)
         ? r.extra.cases.filter((c) => c && typeof c === 'object')
@@ -173,18 +176,28 @@ function drawDirectory(rows, row, match, q) {
     else el.firstChild.style.visibility = 'hidden'
     if (opened)
       cs.forEach((c, i) =>
-        row(icon('case') + '<span>' + esc(c.name) + '</span>', depth + 1, () => useCase(r, c), [
+        row(
+          icon('case') + '<span>' + esc(c.name) + '</span>',
+          depth + 1,
+          () =>
+            openRow(r, '运行', (x) => {
+              const item = x.data.extra.cases[i]
+              if (item) useCase(x.data, item)
+            }),
           [
-            '删除用例',
-            () => {
-              if (!confirm('删除这个用例？')) return
-              openRow(r)
-              t.data.extra.cases.splice(i, 1)
-              edit()
-              save()
-            },
+            [
+              '删除用例',
+              () => {
+                if (!confirm('删除这个用例？')) return
+                openRow(r, undefined, (x) => {
+                  x.data.extra.cases.splice(i, 1)
+                  edit()
+                  save(x)
+                })
+              },
+            ],
           ],
-        ]),
+        ),
       )
   }
   for (const m of moduleNames()) {
@@ -217,9 +230,7 @@ function drawDirectory(rows, row, match, q) {
                     dirs.length
                   )
                     return note('模块内还有内容')
-                  cfg.modules = cfg.modules.filter((n) => n !== m)
-                  persist()
-                  tree()
+                  call('delete_module', { name: m })
                 },
               ],
             ]),
@@ -264,9 +275,7 @@ function drawDirectory(rows, row, match, q) {
                     dirs.some((d) => d.startsWith(g + '/'))
                   )
                     return note('请先移出目录内容')
-                  if (dirs.includes(g)) dirs.splice(dirs.indexOf(g), 1)
-                  persist()
-                  tree()
+                  call('delete_folder', { module: m, name: g })
                 },
               ],
             ],
@@ -274,18 +283,26 @@ function drawDirectory(rows, row, match, q) {
           dropZone(folder, m, g)
           if (open) {
             branch(g, depth + 1)
-            items
-              .filter((r) => r.group.split('/').filter(Boolean).join('/') === g)
-              .forEach((r) => leaf(r, depth + 1))
+            leaves(
+              items.filter((r) => r.group.split('/').filter(Boolean).join('/') === g),
+              depth + 1,
+              key,
+            )
           }
         }
       }
       branch('', 2)
-      items
-        .filter((r) => !r.group || r.group === '默认分组' || !r.group.split('/').filter(Boolean).length)
-        .forEach((r) => leaf(r, 2))
+      leaves(
+        items.filter(
+          (r) => !r.group || r.group === '默认分组' || !r.group.split('/').filter(Boolean).length,
+        ),
+        2,
+        ak,
+      )
       for (const md of local.filter((v) => v.kind === 'Markdown'))
-        row(icon('api') + '<span>' + esc(md.name) + '</span>', 2, () => resourceEdit(md.kind, m, md))
+        row(icon('api') + '<span>' + esc(md.name) + '</span>', 2, () =>
+          resourceEdit(md.kind, m, md),
+        )
       if (!items.length && !folders.size && !local.some((x) => x.kind === 'Markdown'))
         row('＋ 新建', 2, () => newHttp(m)).classList.add('emptyAdd')
     }
@@ -302,11 +319,16 @@ function drawDirectory(rows, row, match, q) {
       el.dataset.kind = kind
       if (expanded) {
         for (const item of local.filter((x) => x.kind === kind))
-          row(icon(k) + '<span>' + esc(item.name) + '</span>', 2, () => resourceEdit(kind, m, item), [
-            ['编辑', () => resourceEdit(kind, m, item)],
-            ['应用到当前接口', () => resourceApply(item)],
-            ...(kind === '数据模型' ? [['查看引用', () => modelLinks(item)]] : []),
-          ])
+          row(
+            icon(k) + '<span>' + esc(item.name) + '</span>',
+            2,
+            () => resourceEdit(kind, m, item),
+            [
+              ['编辑', () => resourceEdit(kind, m, item)],
+              ['应用到当前接口', () => resourceApply(item)],
+              ...(kind === '数据模型' ? [['查看引用', () => modelLinks(item)]] : []),
+            ],
+          )
         row('＋ 新建' + kind, 2, () => resourceEdit(kind, m)).classList.add('emptyAdd')
       }
     }
@@ -320,7 +342,7 @@ function drawDirectory(rows, row, match, q) {
     el.classList.add('moduleRow')
     dropZone(el, '默认模块', '默认分组', true)
     if (open) {
-      quick.forEach((x) => leaf(x, 1))
+      leaves(quick, 1, 'quick')
       row('＋ 新建', 1, quickRequest).classList.add('emptyAdd')
     }
   }
@@ -422,7 +444,11 @@ function aiSettings() {
   refresh()
   const input = $('agentPrompt'),
     feedback = $('copyResult')
-  input.value = agentPrompt
+  input.value =
+    '目标项目 ID 为 ' +
+    projects[0].id +
+    '。请先核对会话中的 projectId，若不一致请停止操作。\n' +
+    agentPrompt
   click('copyAgentPrompt', async () => {
     try {
       if (!navigator.clipboard?.writeText) throw Error()
@@ -446,7 +472,15 @@ function aiSettings() {
 function drawRail(rail) {
   rail.replaceChildren()
   const logo = $('appLogo').content.firstElementChild
-  btn(rail, logo.outerHTML, () => switchSide('接口管理'), 'logo', 'Only Post')
+  const homeButton = btn(
+    rail,
+    logo.outerHTML,
+    showProjects,
+    'logo',
+    (projects[0]?.name || 'Only Post') + ' · 返回项目首页',
+  )
+  homeButton.setAttribute('aria-label', homeButton.title)
+  tintProject(homeButton, projects[0]?.id)
   for (let [k, s, fn] of [
     ['api', '接口管理', () => switchSide('接口管理')],
     ['suite', '自动化测试', runSuite],
@@ -462,10 +496,17 @@ function drawRail(rail) {
     side === '我的收藏' ? 'active favorite' : 'favorite',
   )
   const mark = logo.querySelector('.monogram').outerHTML
-  btn(rail, '<svg viewBox="14 14 72 72" aria-hidden="true">' + mark + '</svg>Only Post', aiSettings, 'brand', 'AI 自动维护接口和测试')
+  btn(
+    rail,
+    '<svg viewBox="14 14 72 72" aria-hidden="true">' + mark + '</svg>Only Post',
+    aiSettings,
+    'brand',
+    'AI 自动维护接口和测试',
+  )
 }
 function projectSettings(e) {
   menu(e, [
+    ['返回项目首页', showProjects],
     ['环境管理', environment],
     ['OpenAPI 增量同步', importCenter],
     ['导出 OpenAPI 3.1', () => exportSpec()],
@@ -478,7 +519,9 @@ function projectSettings(e) {
       () =>
         modal(
           '本地数据',
-          '<p>接口、请求历史、环境和资源以明文保存在 %LOCALAPPDATA%\\OnlyPost。仅在本地使用，导出前请检查敏感信息。</p>',
+          '<p>当前项目 ID 为 ' +
+            esc(projects[0].id) +
+            '。</p><p>接口、请求历史、环境和资源以明文保存在 %LOCALAPPDATA%\\OnlyPost。仅在本地使用，导出前请检查敏感信息。</p>',
         ),
     ],
   ])
@@ -494,9 +537,10 @@ function proxySettings() {
     ),
     () => {
       let value = val('proxyURL').trim()
-      if (value && !/^(https?|socks5h?):\/\/[^\s]+$/.test(value)) throw Error('请输入完整的代理地址')
+      if (value && !/^(https?|socks5h?):\/\/[^\s]+$/.test(value))
+        throw Error('请输入完整的代理地址')
       cfg.proxy = value
-      persist()
+      persist('proxy')
       note(value ? '手动请求代理已开启' : '已恢复默认代理')
     },
   )
@@ -570,11 +614,20 @@ function runSuite() {
           p.className = res.status === (r.extra?.expected || '200') ? 'ok' : 'err'
           next()
         }
-        try {
-          call('send_request', resolve(newTab(r).data), done)
-        } catch (e) {
-          done({ error: e.message })
-        }
+        detail(
+          r,
+          (full) => {
+            if (!$('suiteResults') || !$('dialog').open) return
+            if (byId(r.id)?.rev !== r.rev) return done({ error: '接口已更新，请重新选择' })
+            r = full
+            try {
+              call('send_request', resolve(newTab(full).data), done)
+            } catch (e) {
+              done({ error: e.message })
+            }
+          },
+          done,
+        )
       }
       next()
       return false
@@ -621,7 +674,8 @@ function bindWorkspace() {
   click('split', () => document.querySelector('main').classList.toggle('vertical'))
   click('collapse', (e) =>
     menu(e, [
-      ['main · 本地项目', () => moduleOverview(currentModule())],
+      ['返回项目首页', showProjects],
+      ['当前模块概览', () => moduleOverview(currentModule())],
       [
         '展开全部目录',
         () => {
@@ -669,7 +723,7 @@ function bindWorkspace() {
   )
   $('idleCheck').onchange = () => {
     cfg.check = $('idleCheck').checked
-    persist()
+    persist('check')
     response()
   }
   click('expectedCode', () =>
@@ -693,7 +747,8 @@ function solidIcon(kind) {
     settings:
       '<path d="M10 2q2-1 4 0l6 4q2 1 2 3v6q0 2-2 3l-6 4q-2 1-4 0l-6-4q-2-1-2-3V9q0-2 2-3z"/><circle cx="12" cy="12" r="4" fill="white"/>',
     cube: '<path d="m12 1 10 6-10 5L2 7zM2 9l9 5v9l-9-6zm20 0-9 5v9l9-6z"/>',
-    layers: '<path d="m12 2 11 5-11 5L1 7zm-8 8 8 4 8-4 3 2-11 5L1 12zm0 5 8 4 8-4 3 2-11 5L1 17z"/>',
+    layers:
+      '<path d="m12 2 11 5-11 5L1 7zm-8 8 8 4 8-4 3 2-11 5L1 12zm0 5 8 4 8-4 3 2-11 5L1 17z"/>',
   }
   return shapes[kind]
     ? '<svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor">' + shapes[kind] + '</svg>'

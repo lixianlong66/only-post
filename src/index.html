@@ -3,12 +3,14 @@
 /*SHELL*/
 /*BODY_CSS*/
 /*PROTOCOL_CSS*/
-/*RESOURCES_CSS*/</style>
+/*RESOURCES_CSS*/
+/*FIELDS_CSS*/
+/*PROJECTS_CSS*/</style>
 
 <template id="appLogo">/*APP_LOGO*/</template>
 <div class="workspace">
 <nav id="rail"></nav>
-<aside><section><h2 id="sideTitle">接口管理</h2><button id="collapse" title="本地项目">⑂　main ﹀</button></section>
+<aside><section><h2 id="sideTitle">接口管理</h2><button id="collapse" title="本地项目">本地项目</button></section>
 <section><label class="search"><span id="lens"></span><input id="search" aria-label="搜索接口"></label><button class="box" id="filter" title="筛选"></button><button class="primary" id="add" title="新建">＋</button></section>
 <div id="list"></div></aside>
 <main>
@@ -21,10 +23,13 @@
 <div class="right"><section><b>校验响应</b><input type="checkbox" id="check"><div class="space"></div><button id="wide" title="收起校验面板">»</button></section><div id="stats"></div><div id="checks"></div></div></article>
 </main></div>
 <footer><button id="hide" title="切换目录">⇤</button><button id="docMode">文档模式</button><button id="debugMode">调试模式</button><div class="space"></div><span id="note">本地存储</span><button id="ai">AI 控制</button><button id="history" hidden>请求历史</button><button id="proxy">请求代理 ﹀</button><button id="cookies">Cookie 管理</button><button id="trash">回收站</button><button id="help">文档 & 快捷键</button><button id="up" title="回到顶部">⤒</button></footer>
+<div id="projectHome" hidden></div>
 <dialog id="dialog"><form id="form"><section><h2 id="heading"></h2><button type="button" id="cancel">✕</button></section><div id="fields"></div><section><div class="space"></div><button class="primary" id="confirm">确定</button></section></form></dialog><div id="menu" hidden></div>
 <script>/*RESOURCES_JS*/
 /*BODY_JS*/
 /*PROTOCOL_JS*/
 /*OPENAPI*/
 /*WORKSPACE*/
+/*FIELDS_JS*/
+/*PROJECTS_JS*/
 /*APP_JS*/</script></html>

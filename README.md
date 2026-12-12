@@ -1,17 +1,52 @@
 # Only Post
 
-Windows 本地接口调试客户端。Rust 负责桌面窗口、操作调度、持久化和 Agent HTTP API，WebView2 渲染内嵌界面，系统 curl.exe 执行 HTTP 请求。
+0.3.0 · Windows x64 本地接口调试客户端。Rust 负责桌面窗口、操作调度、持久化和 Agent HTTP API，WebView2 渲染内嵌界面，系统 curl.exe 执行 HTTP 请求。
+
+## 本地项目
+
+点击编辑器左上角的彩色图标，回到同一窗口的项目首页。可搜索、新建、收藏项目，切换网格或列表，按项目名排序，或查看最近访问的 10 个项目。移到卡片上点铅笔可重命名。点卡片进入项目，按 Esc 可返回当前项目。下次启动直接打开上一次的项目。
+
+- 原有接口、模块和数据全部归入「默认项目」。可以给它改名。项目和模块是两级组织方式，一个项目可以包含多个模块。
+- 在首页点「导入项目」或拖入 JSON，先输入新项目名，创建后再核对接口并确认导入。取消导入会保留空项目。向已有项目导入时，先进入项目再拖入文件。
+- 每个项目有独立的接口、环境、目录、用例、模型、常用字段、历史和回收站。正在发送或保存的请求请等待完成后再切换。切换时保留未保存的接口草稿，返回项目时可继续编辑。草稿仅在当前进程内保留，退出前请逐个项目保存。
+- 切换到另一个项目时关闭 AI 控制。确认当前项目后可重新开启。只返回首页时，已开启的 AI 控制仍指向当前项目。
 
 ## OpenAPI 3.1 与 Agent
 
-按 Ctrl + O 选择或粘贴 OpenAPI 3.1 JSON，选择模块，预览再应用。右键模块可导出 JSON。设计页可关联请求和响应的 JSON 模型，也可编辑 Operation。右键数据模型可查看引用。新导入的接口有默认用例，在测试用例页点击执行会向当前环境发送真实请求。仅导入和同步不会发请求。
+在项目内直接拖入文件，或按 Ctrl + O 选择或粘贴 OpenAPI 3.1 JSON，选择模块，预览再应用。右键模块可导出 JSON。设计页可关联请求和响应的 JSON 模型，也可编辑 Operation。右键数据模型可查看引用。新导入的接口有默认用例，在测试用例页点击执行会向当前环境发送真实请求。仅导入和同步不会发请求。
 
 直接使用本机 Agent HTTP API 的 42 个工具，详见 [调用说明和示例](AGENT-API.md)。用编程助手读取 Java 项目，分析 Controller、DTO 和 VO 后提交文档。无需手动传递令牌。助手需能访问本机会话文件和回环端口。
 
 - 校验使用[官方 OpenAPI 3.1 Schema](https://spec.openapis.org/oas/3.1/schema/2025-11-23) 的本地副本，结合 JSON Schema Draft 2020-12 和内部引用检查。支持常用七种 HTTP 方法及本地 JSON Pointer 引用。同一模块内同一方法和路径只能对应一个 OpenAPI 操作。
 - 原生同步范围为 3.1 JSON。未实现 YAML、外部引用、全部 Schema 方言和序列化规则。TRACE、路径级引用保留定义，不能直接执行。servers、security 等定义不会自动配置本机环境或鉴权。3.0、Swagger 2 仍按普通请求导入。
 - 导出以接口定义为主，跳过快捷请求。旧接口可生成基础定义。客户端环境、测试用例、Mock 和手调参数不会完整导出，备份请保留工作区文件。原文档中的示例和扩展可能含敏感值。
-- 首次使用新版前保存草稿并退出旧版，建议备份 %LOCALAPPDATA%\OnlyPost。无 workspace-v2.json 时从旧 requests.json 和 settings.json 载入，首次写入生成新工作区。旧文件保留，新旧版后续修改不互通。
+- 首次启动前保存草稿，退出旧版并备份数据目录。新版自动迁移。
+
+## SQLite 版升级与恢复
+
+直接运行 only-post.exe，SQLite 已内置。需要 Windows x64、WebView2 Runtime 和系统 curl.exe。新旧版本共用 %LOCALAPPDATA%\OnlyPost 目录和单实例锁。升级前请保存草稿，退出所有版本，将数据目录复制到安全位置。请预留旧文件、自动备份、数据库和临时文件所需的空间。数据库、WAL、JSON 和备份均为明文，可能包含凭据与响应内容。
+
+- 数据目录根部的 projects.db 保存项目名、收藏和最近访问记录。默认项目继续使用根部的 only-post.db。其他项目位于 projects\<项目 ID>\only-post.db。项目 ID 可在「项目设置 → 本地数据」查看。重命名项目不会移动文件。已登记项目的数据库缺失时，请先退出并核对备份，不要使用空文件替代。
+- 备份全部项目时，先退出客户端，复制整个 OnlyPost 数据目录，排除 lock、agent.json 等会话文件。恢复所有项目时，先改名保留原目录，再把完整备份还原到原位置。0.2.x 仅能看到根部的默认项目。
+- 第一次启动先检查 only-post.db。无库时优先使用 workspace-v2.json，仅在 v2 不存在时读取 requests.json 和 settings.json。没有旧文件则初始化空工作区。有旧数据时，源文件保持原样，并另存一份到 before-sqlite-随机串 目录。
+- 导入在同目录 migration-随机串.tmp 中完成。程序核对完整记录、配置、外键与数据库完整性后发布正式库。进程中断且未发布时，重新启动会使用新的临时文件重试。旧临时文件和重复备份可能仍留在目录中，确认新库正确后再处理。
+- 正式库存在时不会重新合并 JSON。无法解析、版本不支持、迁移标记不完整或缺主库而残留日志时会提示错误。请先关闭程序，保留故障目录，再检查文件、磁盘空间和权限，或使用独立备份恢复。
+- 运行中使用顶部「••• → 备份完整工作区」可备份当前项目。此操作不包含项目目录信息或其他项目。完成后将弹窗显示的整个 backup-随机串 目录复制到安全位置。目录包含由 SQLite 备份 API 生成并通过完整性检查的 only-post.db，以及同一时点的 workspace-v2.json。backup-incomplete- 开头的目录尚未完成。普通接口导出、OpenAPI 导出均不包含完整工作区。未保存的草稿、会话、锁、预览和数据库内部修订号不随兼容 JSON 导出。
+- **从单项目备份恢复为独立的默认项目**。保存草稿，先执行上面的备份并退出。把现有 OnlyPost 目录整体改名保留，原位置新建空 OnlyPost 目录，只放入完整备份中的 only-post.db，再启动新版核对。数据库使用 WAL，切勿单独复制正在使用的主库，或把旧的 -wal、-shm、-journal 文件混到恢复目录。
+- **退回旧版且保留新改动**。同样先备份并退出，整体改名保留现有目录，原位置新建空 OnlyPost，只放入完整备份中的 workspace-v2.json，启动支持 v2 的旧版进行核对。已用 f5c4630 版实测读取。直接运行旧版只能看到原先保留的 JSON。两版写入互不更新。若再升级，请先退出旧版并留存备份，让新版从只有最新 JSON 的目录重新迁移。
+
+### 数据加载与限制
+
+窗口与 Agent 共用后台命令队列。请求摘要与详情分开存储，用例、Mock、文件和未知扩展跟随单条请求详情。资源、协议连接、历史、回收站、环境、收藏按条保存，变量随环境保存，文档按模块保存。标签有本地改动时保留草稿，覆盖前会提示，提交时再检查版本。工作区有变更后需重新预览。
+
+启动读取导航摘要、资源名称与轻量设置，正文按需加载。超过 500 条时默认折叠其他模块和部分目录，同一列表每次显示 100 条，可点「显示更多」。搜索仍覆盖全部摘要。普通编辑仅写变更行。OpenAPI 同步、导出、模型引用分析和关联刷新仍需在目标模块内计算，目录移动和模块改名也可能读取该模块的所有详情。超大模块的计算会让后续命令等待。HTTP 等待期间不持有数据库事务。完整备份、兼容导出、首次迁移和「导出接口 JSON」需要读取全部详情，请为大型文件预留内存。
+
+## 拖入文件和常用字段
+
+- 可将单个 UTF-8 JSON 文件拖到项目编辑器或「导入接口」弹窗。最大 16 MiB。载入后可继续编辑，点击「预览并检查」核对内容，再确认导入。其他弹窗打开时不会接收文件。按 Ctrl + O 也能选择文件或粘贴文本。
+- 在 Cookies、Query、Headers 和 x-www-form-urlencoded 表格中输入参数名，按 ↑ ↓ 选择联想结果，Enter 应用，Esc 收起。点击参数名右侧星光按钮，可选择、添加、更新或移除常用字段。自定义字段保存在当前工作区，仅记录名称、类型和说明。选用时保留当前参数值。
+- 拖动左侧手柄或聚焦手柄后按 Alt + ↑ ↓ 排序。表头可全选，星号标记必填。批量编辑支持逐行输入，Cookie 也可按分号分隔。取消勾选后该行不参与发送，保存后停用行及其值仍在接口详情和完整导出中，请勿在其中长期存放凭据。
+- 「AI 命名」可直接选用离线规则建议。可选的模型生成功能使用本机 Ollama 的 127.0.0.1:11434 服务，客户端不自带模型。打开命名框时读取本地模型列表，点击「生成建议」才提交字段含义和参数位置。不会自动提交参数值、请求头或工作区变量。检查建议后点击「应用」。
 
 ## 日常使用
 
@@ -22,7 +57,7 @@ Windows 本地接口调试客户端。Rust 负责桌面窗口、操作调度、�
 - Ctrl + N 新建接口，Ctrl + T 新开请求，Ctrl + D 复制，Ctrl + K 搜索，Ctrl + S 保存当前接口，Ctrl + Enter 发送。临时请求和接口定义共用当前标签的草稿。发送不会改写已保存定义。已保存的接口可以另存多组用例，载入用例时复用当前路径和方法。退出前请保存草稿。
 - 前置操作支持每行 key=value 的临时变量。后置操作支持从 JSON 响应提取变量和断言，例如 userId=data.id 和 code=0。它们仅用于手动运行，不执行任意脚本。右侧按预期状态码校验，拖动中间分隔条改变高度。发送菜单支持生成 Bash cURL。
 - 请求超时 1–30 秒，下载限制 4 MiB，按 UTF-8 文本显示。文件选择上限 4 MiB。Mock 在本机界面内模拟返回，不启动对外服务。自动化测试按顺序发送选中的请求并检查状态码，不含完整脚本引擎。
-- 数据在 %LOCALAPPDATA%\OnlyPost\workspace-v2.json 中明文保存，包含环境、用例、手动历史（最近 50 条）及界面删除的接口（最近 30 条）。Agent 删除直接生效，不进回收站。请求头和 URL 会出现在 curl 进程参数中。请避免长期保存凭据。新旧版共用数据目录，升级前建议备份。
+- 数据在 %LOCALAPPDATA%\OnlyPost\only-post.db 中明文保存，包含环境、用例、手动历史（最近 50 条）及界面删除的接口（最近 30 条）。Agent 删除直接生效，不进回收站。请求头和 URL 会出现在 curl 进程参数中。请避免长期保存凭据。新旧版共用数据目录，升级前建议备份。
 
 ## 新建和资源管理
 
@@ -43,3 +78,19 @@ WebSocket 支持文本收发。Socket.IO 支持 Engine.IO v4 WebSocket 文本传
 ## 构建和回归
 
 Windows、Rust MSVC 工具链、WebView2 Runtime 和系统 curl.exe。运行 cargo build --release，产物在 target/release/only-post.exe。运行 cargo test 和 node smoke.mjs target/release/only-post.exe --openapi 可验证发布版，测试使用 Node 24、独立临时目录、临时 WebView2 调试端口和回环 HTTP 服务。
+SQLite 版增加了迁移、冲突、回滚和降级回归。保留重构前 f5c4630 的 release 构建为 target/baseline/only-post.exe。使用 Node 24，性能测试另需 Python 3 读取 Windows 进程计数器。所有桌面脚本都使用合成数据、临时工作区与隔离的 WebView2 目录。性能脚本先生成旧版基线，再逐项核对新版的工具目录、读写结果和 OpenAPI 导出。
+
+```powershell
+cargo fmt --check
+cargo test --target-dir target/core
+cargo clippy --all-targets --target-dir target/core -- -D warnings
+cargo build --release --target-dir target/core
+node smoke.mjs target/core/release/only-post.exe --openapi
+npm install --prefix target/protocol-test ws@8 socket.io@4
+node reference.mjs target/core/release/only-post.exe --protocols --fields --projects
+node sqlite-test.mjs target/core/release/only-post.exe target/baseline/only-post.exe
+node perf.mjs target/baseline/only-post.exe old 20
+node perf.mjs target/core/release/only-post.exe new 20
+node perf.mjs target/baseline/only-post.exe old 20 --writes
+node perf.mjs target/core/release/only-post.exe new 20 --writes
+```

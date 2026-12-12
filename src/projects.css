@@ -1,0 +1,281 @@
+#collapse {
+  max-width: 138px;
+}
+#collapse span,
+#resumeProject span,
+.openProject strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#projectHome {
+  position: fixed;
+  inset: 0;
+  padding: 0 8px 8px;
+  background: #f1f3f6;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: clamp(194px, 23vw, 300px) 1fr;
+}
+#projectHome button:focus-visible,
+#projectHome select:focus-visible,
+#rail .logo:focus-visible {
+  outline: 2px solid var(--p);
+  outline-offset: -2px;
+}
+.projectNav,
+.projectBody {
+  background: white;
+  border: 1px solid #e8ebef;
+  display: flex;
+  flex-direction: column;
+}
+.projectNav {
+  border-radius: 10px 0 0 10px;
+  padding: 32px 16px 18px;
+  border-right: 0;
+}
+.projectBrand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 19px;
+  font-weight: 600;
+  padding: 4px 10px 30px;
+}
+.projectBrand svg {
+  width: 32px;
+  height: 32px;
+}
+.projectNav button {
+  width: 100%;
+  justify-content: flex-start;
+  padding: 10px 12px;
+  gap: 10px;
+  border-radius: 8px;
+  margin-bottom: 4px;
+}
+#projectViews button[aria-pressed='true'] {
+  background: #f2f3f7;
+  color: #393f57;
+  font-weight: 600;
+}
+#projectViews button[aria-pressed='true'] svg {
+  color: #8561e1;
+}
+#resumeProject {
+  margin-top: auto;
+  border-color: #e8ebef;
+}
+.projectBody {
+  padding: 32px clamp(18px, 2.5vw, 38px);
+  border-radius: 0 10px 10px 0;
+}
+.projectBody h1 {
+  margin: 0;
+  font-size: 21px;
+  font-weight: 500;
+}
+.projectHeading {
+  margin: 13px 0 18px;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  color: #815de7;
+  padding: 6px 8px 12px;
+  position: relative;
+}
+.projectHeading::after {
+  content: '';
+  position: absolute;
+  bottom: -1px;
+  left: 0;
+  width: 72px;
+  height: 2px;
+  background: var(--p);
+}
+.projectTools,
+#projectLayouts,
+.projectTools label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.projectTools {
+  margin-bottom: 18px;
+}
+#projectLayouts {
+  background: #f5f5f7;
+  border-radius: 8px;
+  padding: 2px;
+  gap: 1px;
+}
+#projectLayouts button {
+  width: 36px;
+  height: 28px;
+  color: var(--muted);
+}
+#projectLayouts button[aria-pressed='true'] {
+  background: white;
+  box-shadow: 0 1px 4px #34426026;
+  color: var(--ink);
+}
+.projectTools label {
+  margin-left: auto;
+  width: clamp(110px, 16vw, 220px);
+  padding: 0 9px;
+  border: 1px solid #e8ebef;
+  height: 32px;
+  border-radius: 8px;
+  color: var(--muted);
+}
+.projectTools input {
+  width: 100%;
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+  color: var(--ink);
+}
+.projectTools label:focus-within {
+  border-color: var(--p);
+}
+#projectOrder {
+  color: var(--muted);
+  font-size: 13px;
+}
+#importProject,
+#newProject {
+  border-radius: 8px;
+  height: 32px;
+  padding: 0 12px;
+}
+#projectMessage {
+  color: #b44c49;
+}
+#projectMessage:not(:empty) {
+  margin-bottom: 12px;
+}
+#projectCards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(236px, 1fr));
+  gap: 16px;
+  overflow: auto;
+  align-content: start;
+  color: var(--muted);
+}
+.projectCard {
+  position: relative;
+  color: var(--ink);
+}
+.openProject {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 16px;
+  width: 100%;
+  height: 166px;
+  border: 1px solid #edf0f4;
+  border-radius: 14px;
+  padding: 17px;
+  text-align: left;
+}
+.openProject:hover {
+  background: #fcfbff;
+  border-color: #d8cdf9;
+}
+.projectIcon svg {
+  width: 38px;
+  height: 38px;
+}
+.openProject strong {
+  font-size: 15px;
+  font-weight: 600;
+  max-width: 100%;
+}
+.projectMeta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: auto;
+  font-size: 11px;
+  color: var(--muted);
+  width: 100%;
+  height: 22px;
+}
+.projectMeta em {
+  font-style: normal;
+  color: #7956d9;
+  background: #f3efff;
+  padding: 3px 7px;
+  border-radius: 5px;
+  font-size: 12px;
+}
+.projectMeta time {
+  margin-left: auto;
+}
+.projectMeta small {
+  color: #a26019;
+  font-size: 12px;
+}
+.projectStar,
+.projectRename {
+  position: absolute;
+  right: 10px;
+  top: 12px;
+  width: 30px;
+  height: 30px;
+  color: #8590a3;
+}
+.projectStar[aria-pressed='true'] svg {
+  fill: #ffbf42;
+  color: #e9a62b;
+}
+.projectRename {
+  right: 43px;
+  opacity: 0;
+}
+.projectCard:hover .projectRename,
+.projectRename:focus-visible {
+  opacity: 1;
+}
+#projectCards.rows {
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+.rows .openProject {
+  height: 64px;
+  flex-direction: row;
+  align-items: center;
+  padding: 0 88px 0 14px;
+  border-radius: 9px;
+}
+.rows .projectIcon svg {
+  height: 30px;
+  width: 30px;
+}
+.rows .projectMeta {
+  width: auto;
+  margin: 0 0 0 auto;
+}
+.rows .projectStar,
+.rows .projectRename {
+  top: 17px;
+}
+@media (max-width: 960px) {
+  .projectNav {
+    padding: 30px 10px 12px;
+  }
+  .projectTools {
+    gap: 5px;
+  }
+  #importProject,
+  #newProject {
+    padding: 0 8px;
+  }
+  .projectTools label {
+    width: 124px;
+  }
+  .projectBody {
+    padding: 26px 16px;
+  }
+}

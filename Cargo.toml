@@ -1,6 +1,6 @@
 [package]
 name = "only-post"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2024"
 default-run = "only-post"
 
@@ -15,6 +15,7 @@ base64 = "0.22"
 rmp-serde = "1"
 jsonschema = { version = "0.33", default-features = false }
 url = "2.5"
+rusqlite = { version = "0.37", features = ["bundled", "backup"] }
 [profile.dev]
 debug=0
 

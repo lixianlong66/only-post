@@ -98,10 +98,13 @@ function parseCurlRequest(source) {
     body = ''
   }
   if (!method) method = data.length && !asQuery ? 'POST' : 'GET'
-  if (!/^(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)$/.test(method)) throw Error('暂不支持方法 ' + method)
+  if (!/^(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)$/.test(method))
+    throw Error('暂不支持方法 ' + method)
   if (json && !headers.some((h) => /^accept:/i.test(h))) headers.push('Accept: application/json')
   if (!asQuery && data.length && !headers.some((h) => /^content-type:/i.test(h)))
-    headers.push('Content-Type: ' + (json ? 'application/json' : 'application/x-www-form-urlencoded'))
+    headers.push(
+      'Content-Type: ' + (json ? 'application/json' : 'application/x-www-form-urlencoded'),
+    )
   return {
     name: url.split('?')[0].split('/').filter(Boolean).pop() || '导入请求',
     method,
@@ -123,7 +126,8 @@ function importCurl() {
     },
     '打开草稿',
   )
-  $('curlInput').placeholder = 'curl -X POST https://example.org/api -H "Content-Type: application/json"'
+  $('curlInput').placeholder =
+    'curl -X POST https://example.org/api -H "Content-Type: application/json"'
   $('curlInput').focus()
 }
 
@@ -238,9 +242,12 @@ function normalizeImportedRequests(source) {
         }
         const req = item.request
         if (!req) continue
-        const url = typeof req === 'string' ? req : typeof req.url === 'string' ? req.url : req.url?.raw
+        const url =
+          typeof req === 'string' ? req : typeof req.url === 'string' ? req.url : req.url?.raw
         if (!url) continue
-        const headers = (req.header || []).filter((x) => !x.disabled).map((x) => x.key + ': ' + x.value)
+        const headers = (req.header || [])
+          .filter((x) => !x.disabled)
+          .map((x) => x.key + ': ' + x.value)
         let body = req.body?.raw || ''
         if (req.body?.mode === 'urlencoded') {
           body = new URLSearchParams(
@@ -280,7 +287,7 @@ function normalizeImportedRequests(source) {
 function importCenter() {
   modal(
     '导入接口',
-    '<div class="protocol"><section><input type="file" id="apiFile" accept=".json,application/json"><button type="button" id="toCurl" class="box">导入 cURL</button></section><p>OpenAPI 3.1 JSON 可同步模型、引用和接口。OpenAPI 3.0、Swagger 2、Postman 和 Only Post JSON 按普通请求导入。</p><div class="pair"><label>目标模块</label><input id="specModule" value="' +
+    '<div class="protocol"><section><input hidden type="file" id="apiFile" accept=".json,application/json"><button type="button" id="pickImport" class="box">选择文件</button><span class="space"></span><button type="button" id="toCurl" class="box">导入 cURL</button></section><p>OpenAPI 3.1 JSON 可同步模型、引用和接口。OpenAPI 3.0、Swagger 2、Postman 和 Only Post JSON 按普通请求导入。</p><div class="pair"><label>目标模块</label><input id="specModule" value="' +
       esc(currentModule()) +
       '" list="specModules"><datalist id="specModules">' +
       options(moduleNames()) +
@@ -301,24 +308,116 @@ function importCenter() {
     },
     '预览并检查',
   )
-  $('apiInput').placeholder = '选择 JSON 文件，或在这里粘贴 JSON'
-  $('apiFile').onchange = async (e) => {
-    const file = e.target.files[0]
-    if (!file) return
-    if (file.size > 16 * 1024 * 1024) {
-      alert('请选择 16 MiB 以内的文件')
-      return
-    }
-    const box = $('apiInput')
-    try {
-      box.value = await file.text()
-    } catch (error) {
-      alert(error.message)
-    }
+  const input = $('apiInput')
+  input.placeholder = '拖入 JSON 文件，或在这里粘贴 JSON'
+  $('pickImport').onclick = () => $('apiFile').click()
+  $('apiFile').onchange = (e) => {
+    const files = Array.from(e.target.files)
+    e.target.value = ''
+    if (files.length) readImportFiles(files, input)
   }
-  click('toCurl', importCurl)
+  $('toCurl').onclick = importCurl
+  bindImportInput(input)
 }
 
+function bindImportInput(input) {
+  const status = document.createElement('div')
+  status.className = 'importStatus'
+  status.id = 'importStatus'
+  status.setAttribute('role', 'status')
+  input.before(status)
+  input.classList.add('importArea')
+  const hint = () => {
+    status.textContent = '可拖入一个 JSON 文件 · 最大 16 MiB'
+    status.classList.remove('err')
+  }
+  input.oninput = hint
+  hint()
+}
+
+async function readImportFiles(files, input) {
+  const status = $('importStatus'),
+    button = $('confirm')
+  const file = files[0]
+  if (!input || !status || button.disabled) return
+  const prior = input.value
+  button.disabled = true
+  status.classList.remove('err')
+  try {
+    if (files.length !== 1) throw Error('一次只能导入一个文件')
+    if (!/\.json$/i.test(file.name) && file.type !== 'application/json')
+      throw Error('请拖入 JSON 文件')
+    if (file.size > 16 * 1024 * 1024) throw Error('文件超过 16 MiB，请拆分后再导入')
+    status.textContent = '正在读取 ' + file.name
+    let text
+    try {
+      text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
+    } catch {
+      throw Error('无法读取文件，请检查文件权限和 UTF-8 编码')
+    }
+    if (!input.isConnected || !$('dialog').open) return
+    if (input.value !== prior) throw Error('内容已编辑，未覆盖当前输入')
+    let data
+    try {
+      data = JSON.parse(text)
+    } catch {
+      throw Error('无法解析 JSON，请检查文件格式或 UTF-8 编码')
+    }
+    if (input.id === 'backup' && !Array.isArray(data))
+      throw Error('此处需要 Only Post 接口数组，其他格式请用 Ctrl + O')
+    if (!data || typeof data !== 'object') throw Error('请选择包含接口定义的 JSON 对象或数组')
+    input.value = text
+    input.scrollTop = 0
+    status.textContent = file.name + ' · ' + Math.ceil(file.size / 1024) + ' KiB'
+    if (input.id === 'backup') $('heading').textContent = '确认导入 · ' + data.length + ' 个接口'
+    if ($('specError')) $('specError').textContent = ''
+  } catch (error) {
+    status.classList.add('err')
+    status.textContent = error.message
+  } finally {
+    if (input.isConnected) button.disabled = false
+  }
+}
+
+// Keep HTML drag-and-drop for the request tree. Only intercept OS file transfers.
+function importDrag(e) {
+  if (!e.dataTransfer?.types.includes('Files')) return
+  e.preventDefault()
+  e.stopPropagation()
+  const dialog = $('dialog')
+  const input = dialog.open ? dialog.querySelector('.importArea') : null
+  const allowed = !projectBusy && (!dialog.open || (input && !$('confirm').disabled))
+  if (e.type === 'drop') {
+    clearImportDrag()
+    if (!allowed) return
+    if (!dialog.open && !$('projectHome').hidden)
+      return projectDialog(null, Array.from(e.dataTransfer.files))
+    if (!dialog.open) {
+      hideMenu()
+      importCenter()
+    }
+    readImportFiles(Array.from(e.dataTransfer.files), input || $('apiInput'))
+  } else {
+    e.dataTransfer.dropEffect = allowed ? 'copy' : 'none'
+    document.body.classList.toggle('dropImport', !!allowed)
+  }
+}
+function clearImportDrag() {
+  document.body.classList.remove('dropImport')
+}
+for (const event of ['dragenter', 'dragover', 'drop'])
+  window.addEventListener(event, importDrag, true)
+window.addEventListener(
+  'dragleave',
+  (e) => {
+    if (!e.relatedTarget) clearImportDrag()
+  },
+  true,
+)
+window.addEventListener('dragend', clearImportDrag)
+window.addEventListener('blur', clearImportDrag)
+
+let connectionsLoaded = false
 function protocolNew(kind) {
   const types = ['WebSocket', 'Socket.IO', 'MCP', 'SSE']
   if (!types.includes(kind)) {
@@ -348,7 +447,11 @@ function protocolNew(kind) {
     }
     return
   }
-  cfg.connections ??= []
+  if (!connectionsLoaded)
+    return loadDomain('connections', () => {
+      connectionsLoaded = true
+      protocolNew(kind)
+    })
   const socketIO = kind === 'Socket.IO',
     rpc = kind === 'MCP',
     events = kind === 'SSE'
@@ -488,7 +591,7 @@ function protocolNew(kind) {
       cfg.connections.push(selected)
     }
     $('protoName').value = name
-    persist()
+    persist('connections')
     list()
     log('已保存到本地 · ' + name)
   })
@@ -496,7 +599,7 @@ function protocolNew(kind) {
     if (!selected || !confirm('删除此连接定义？')) return
     cfg.connections.splice(cfg.connections.indexOf(selected), 1)
     selected = null
-    persist()
+    persist('connections')
     load()
   })
   click('protoClear', () => {
@@ -516,7 +619,11 @@ function protocolNew(kind) {
   function fillRpc() {
     const method = presets[val('protoMethod')]
     const params =
-      method === 'initialize' ? initParams() : method === 'tools/call' ? { name: '', arguments: {} } : {}
+      method === 'initialize'
+        ? initParams()
+        : method === 'tools/call'
+          ? { name: '', arguments: {} }
+          : {}
     $('protoMessage').value = JSON.stringify({ method, params }, null, 2)
   }
   if (rpc) $('protoMethod').onchange = fillRpc
@@ -525,7 +632,10 @@ function protocolNew(kind) {
     if (typeof method !== 'string' || !method.trim()) throw Error('请填写 JSON-RPC 方法')
     const msg = { jsonrpc: '2.0', method, params }
     if (!notification) msg.id = ++counter
-    const headers = ['Content-Type: application/json', 'Accept: application/json, text/event-stream']
+    const headers = [
+      'Content-Type: application/json',
+      'Accept: application/json, text/event-stream',
+    ]
     if (session) headers.push('Mcp-Session-Id: ' + session)
     if (method !== 'initialize') headers.push('MCP-Protocol-Version: ' + version)
     if (val('protoAuth')) headers.push('Authorization: Bearer ' + val('protoAuth'))

@@ -1,48 +1,3 @@
-// The renderer never writes the native OpenAPI snapshot. Persist only editable UI settings.
-function syncWorkspace(workspace, name, ai, result, id) {
-  const settingsWrite = name === 'save_settings'
-  if (!settingsWrite || result?.error) Object.assign(cfg, workspace)
-  const changed = []
-  for (const x of tabs) {
-    const row = byId(x.data.id)
-    if (!row || JSON.stringify(row) === x.base || x.dirty || x.saving) continue
-    delete x.Query
-    delete x.Headers
-    delete x.Cookies
-    Object.assign(x, newTab(row, x.mode))
-    changed.push(x)
-  }
-  if (name === 'run_case' && !result?.error) {
-    let row = byId(id)
-    if (row && !t?.dirty) openRow(row, '运行')
-    let x = tabs.find((z) => z.data.id === id)
-    if (x) {
-      x.result = result
-      x.actual = null
-      x.output = 'Body'
-      x.assertions = result.passed ? ['✓ 用例通过'] : result.failures.map((s) => '× ' + s)
-      if (x === t) draw()
-    }
-  }
-  if (changed.includes(t)) draw()
-  else if (!settingsWrite || result?.error) {
-    tree()
-    drawTabs()
-    $('env').innerHTML = options(['请选择环境', ...cfg.envs.map((e) => e.name)], cfg.env || '请选择环境')
-    $('env').classList.toggle('unset', !cfg.env)
-    $('env').title = env().base
-  }
-  if (!result?.error && (name === 'apply_changes' || name === 'import_openapi')) {
-    const row = db.find((r) => moduleOf(r) === result?.module)
-    if (row && !t?.dirty) openRow(row, '接口')
-  }
-  if (ai)
-    note(
-      'AI · ' +
-        (result?.error || name + (result?.passed === false ? ' · 断言失败' : ' · 完成')) +
-        (t?.dirty ? ' · 已保留草稿' : ''),
-    )
-}
 function previewOpenapi(documentInput, module) {
   const el = $('apiInput')
   $('confirm').disabled = true
@@ -72,7 +27,9 @@ function previewOpenapi(documentInput, module) {
           '</td></tr>',
       )
       .join('')
-    const warnings = report.warnings.map((s) => '<p class="specWarning">' + esc(s) + '</p>').join('')
+    const warnings = report.warnings
+      .map((s) => '<p class="specWarning">' + esc(s) + '</p>')
+      .join('')
     modal(
       '同步预览 · ' + module,
       '<div id="specPreview"><p>OpenAPI 3.1　·　保留未列出的 ' +
@@ -216,7 +173,8 @@ function modelEditor(r, editor) {
         ),
         () => {
           const op = JSON.parse(val('opText'))
-          if (!op?.responses || Array.isArray(op)) throw Error('需要完整的 Operation 对象和 responses')
+          if (!op?.responses || Array.isArray(op))
+            throw Error('需要完整的 Operation 对象和 responses')
           a.operation = op
           delete a.bodyModel
           edit()

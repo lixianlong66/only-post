@@ -63,7 +63,8 @@ function resourceMarkdown(text) {
     }
     if (code) return esc(line) + '\n'
     const title = line.match(/^(#{1,4})\s+(.+)/)
-    if (title) return '<h' + title[1].length + '>' + inline(title[2]) + '</h' + title[1].length + '>'
+    if (title)
+      return '<h' + title[1].length + '>' + inline(title[2]) + '</h' + title[1].length + '>'
     if (/^[-*] /.test(line)) return '<div>•　' + inline(line.slice(2)) + '</div>'
     if (/^> /.test(line)) return '<blockquote>' + inline(line.slice(2)) + '</blockquote>'
     return '<div>' + inline(line || '　') + '</div>'
@@ -72,6 +73,10 @@ function resourceMarkdown(text) {
 }
 
 function resourceApply(item) {
+  if (item.content == null)
+    return withResources(item.module, () => {
+      if (item.content != null) resourceApply(item)
+    })
   if (!t?.data) blank()
   const r = t.data
   try {
@@ -131,7 +136,17 @@ function resourceApply(item) {
 }
 
 function resourceEdit(kind, module, item) {
-  const items = (cfg.resources ??= [])
+  if (!loadedModules.has(module) && cfg.resources.some((x) => x.module === module))
+    return withResources(module, () => resourceEdit(kind, module, item))
+  const generation = cfg._generation
+  const items = cfg.resources
+  const saveResources = (cb) =>
+    savePatch(
+      { resources: cfg.resources.filter((x) => x.module === module) },
+      module,
+      cb,
+      generation,
+    )
   const model = kind === '数据模型',
     md = kind === 'Markdown',
     component = kind === '组件库'
@@ -139,7 +154,10 @@ function resourceEdit(kind, module, item) {
     数据模型: JSON.stringify(
       {
         type: 'object',
-        properties: { id: { type: 'integer', example: 1 }, name: { type: 'string', example: '示例' } },
+        properties: {
+          id: { type: 'integer', example: 1 },
+          name: { type: 'string', example: '示例' },
+        },
         required: ['id'],
       },
       null,
@@ -198,20 +216,33 @@ function resourceEdit(kind, module, item) {
     (item ? '编辑' : '新建') + (component ? '组件' : kind) + ' · ' + module,
     html,
     () => {
+      if (generation !== cfg._generation || cfg.resources !== items)
+        throw Error('资源已更新，请重新打开编辑器')
       const name = val('resourceName').trim()
       if (!name) throw Error('请填写名称')
-      if (items.some((x) => x !== item && x.module === module && x.kind === kind && name === x.name))
+      if (
+        items.some((x) => x !== item && x.module === module && x.kind === kind && name === x.name)
+      )
         throw Error('同模块下已有该名称')
       read()
-      const next = { kind, module, name, content: val('resourceSource'), ...(component ? { type } : {}) }
+      const next = {
+        kind,
+        module,
+        name,
+        content: val('resourceSource'),
+        ...(component ? { type } : {}),
+      }
       if (item) Object.assign(item, next)
       else items.push(next)
       casesOpen.add(JSON.stringify([kind, module]))
       fold.delete('module:' + module)
-      persist()
-      tree()
-      note('已保存「' + name + '」')
-      if (apply) resourceApply(next)
+      const alsoApply = apply,
+        tab = t
+      saveResources(() => {
+        tree()
+        note('已保存「' + name + '」')
+        if (alsoApply && tab === t) resourceApply(next)
+      })
     },
     '保存',
   )
@@ -264,10 +295,11 @@ function resourceEdit(kind, module, item) {
     })
   if (item) {
     click('resourceDelete', () => {
+      if (generation !== cfg._generation || cfg.resources !== items)
+        return note('资源已更新，请重新打开编辑器')
       if (!confirm('删除「' + item.name + '」？已应用的内容会保留。')) return
       cfg.resources = items.filter((x) => x !== item)
-      persist()
-      tree()
+      saveResources(tree)
       $('dialog').close()
     })
     click('resourceCopy', () => {
@@ -332,7 +364,11 @@ function mockPanel(editor, r) {
     area('mockBody', initial.body, 12) +
     '</div>'
   const update = () => {
-    a.mock = { status: val('mockStatus').trim(), headers: val('mockHeaders'), body: val('mockBody') }
+    a.mock = {
+      status: val('mockStatus').trim(),
+      headers: val('mockHeaders'),
+      body: val('mockBody'),
+    }
     edit()
   }
   const validate = () => {
@@ -348,22 +384,25 @@ function mockPanel(editor, r) {
     return true
   }
   for (const id of ['mockStatus', 'mockHeaders', 'mockBody']) $(id).oninput = update
-  $('mockSource').onchange = () => {
-    const index = $('mockSource').selectedIndex
-    if (!index) return
-    $('mockSource').selectedIndex = 0
-    try {
-      const content =
-        index === 1
-          ? a.example
-          : JSON.stringify(resourceSample(JSON.parse(models[index - 2].content)), null, 2)
-      if (!content) return note('暂无接口响应示例')
-      $('mockBody').value = content
-      update()
-    } catch (error) {
-      note(error.message)
-    }
-  }
+  const mockSource = $('mockSource')
+  mockSource.onchange = () =>
+    withResources(moduleOf(r), () => {
+      if (!mockSource.isConnected) return
+      const index = $('mockSource').selectedIndex
+      if (!index) return
+      $('mockSource').selectedIndex = 0
+      try {
+        const content =
+          index === 1
+            ? a.example
+            : JSON.stringify(resourceSample(JSON.parse(models[index - 2].content)), null, 2)
+        if (!content) return note('暂无接口响应示例')
+        $('mockBody').value = content
+        update()
+      } catch (error) {
+        note(error.message)
+      }
+    })
   click('mockFormat', () => {
     try {
       $('mockBody').value = JSON.stringify(JSON.parse(val('mockBody')), null, 2)

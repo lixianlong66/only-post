@@ -1,7 +1,7 @@
 //! Offline OpenAPI 3.1 projection. Keep the original operations, not just their examples.
 use super::*;
 use core_api::{ensure_module, err, module, text};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::OnceLock;
 
 fn refs(v: &V, out: &mut BTreeSet<String>) {
@@ -61,10 +61,10 @@ pub fn validate(doc: &V) -> io::Result<()> {
     for (path, entry) in entries(&doc["paths"]) {
         for verb in METHODS {
             if let Some(op) = entry.get(verb) {
-                if let Some(id) = op["operationId"].as_str() {
-                    if !ids.insert(id) {
-                        return Err(err(format!("重复 operationId: {id}")));
-                    }
+                if let Some(id) = op["operationId"].as_str()
+                    && !ids.insert(id)
+                {
+                    return Err(err(format!("重复 operationId: {id}")));
                 }
                 for obj in parameters(doc, entry, op)
                     .chain(std::iter::once(deref(doc, &op["requestBody"])))
@@ -505,6 +505,22 @@ pub fn import(db: &mut Vec<V>, cfg: &mut V, m: &str, doc: &V) -> io::Result<V> {
             }
         }
     }
+    // Build each matching key once for this module. Ambiguous matches stay visible.
+    let mut routes: HashMap<_, Vec<usize>> = HashMap::new();
+    let mut operations: HashMap<_, Vec<usize>> = HashMap::new();
+    for (index, r) in db
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| module(r) == m && r["extra"]["quick"] != true)
+    {
+        routes
+            .entry((path(r), text(r, "method").to_ascii_lowercase()))
+            .or_default()
+            .push(index);
+        if let Some(id) = r["extra"]["operation"]["operationId"].as_str() {
+            operations.entry(id.to_owned()).or_default().push(index);
+        }
+    }
     let mut effective = doc.clone();
     for x in list(&cfg["resources"]).filter(|x| x["module"] == m && x["kind"] == "数据模型") {
         effective["components"]["schemas"][text(x, "name")] =
@@ -523,18 +539,15 @@ pub fn import(db: &mut Vec<V>, cfg: &mut V, m: &str, doc: &V) -> io::Result<V> {
                 return Err(err("操作必须为对象"));
             }
             meta["paths"][p].as_object_mut().unwrap().remove(verb);
-            let matches: Vec<_> = db
-                .iter()
-                .enumerate()
-                .filter(|(_, r)| {
-                    module(r) == m
-                        && r["extra"]["quick"] != true
-                        && ((path(r) == *p && text(r, "method").eq_ignore_ascii_case(verb))
-                            || (op["operationId"].is_string()
-                                && op["operationId"] == r["extra"]["operation"]["operationId"]))
-                })
-                .map(|(i, _)| i)
-                .collect();
+            let mut matches = routes
+                .get(&(p.clone(), verb.to_owned()))
+                .cloned()
+                .unwrap_or_default();
+            if let Some(indices) = op["operationId"].as_str().and_then(|id| operations.get(id)) {
+                matches.extend(indices);
+                matches.sort_unstable();
+                matches.dedup();
+            }
             if matches.len() > 1 {
                 return Err(err(format!("存在多个匹配接口 {verb} {p}")));
             }

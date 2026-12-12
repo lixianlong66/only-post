@@ -61,7 +61,8 @@ function menu(e, items) {
   for (let [label, fn] of items) btn(m, esc(label), fn)
   let box = e.currentTarget.getBoundingClientRect()
   m.style.left = Math.max(0, Math.min(e.clientX || box.x, innerWidth - m.offsetWidth - 6)) + 'px'
-  m.style.top = Math.max(0, Math.min(e.clientY || box.bottom, innerHeight - m.offsetHeight - 6)) + 'px'
+  m.style.top =
+    Math.max(0, Math.min(e.clientY || box.bottom, innerHeight - m.offsetHeight - 6)) + 'px'
 }
 function modal(title, html, fn, label = '确定') {
   $('heading').textContent = title
@@ -111,6 +112,7 @@ const defaults = {
   moduleFolders: {},
   folders: [],
   stars: [],
+  commonFields: [],
   history: [],
   trash: [],
   debug: true,
@@ -131,11 +133,177 @@ const byId = (id) => db.find((r) => r.id === id),
 function call(name, args = {}, cb) {
   let ticket = ++seq
   if (cb) pending.set(ticket, cb)
-  window.ipc.postMessage(JSON.stringify({ name, arguments: args, ticket }))
+  window.ipc.postMessage(JSON.stringify({ name, arguments: args, ticket, session: projectSession }))
 }
-function persist() {
-  call('save_settings', cfg)
+const summaries = new WeakSet()
+let selection = 0,
+  revision = 0
+const loadedModules = new Set()
+function loadDomain(key, cb) {
+  call('load_domain', { key }, (rows) => {
+    if (rows.error) return
+    cfg[key] = rows
+    cb?.()
+  })
 }
+function withResources(module, cb) {
+  if (loadedModules.has(module) || !cfg.resources.some((x) => x.module === module)) return cb()
+  call('load_domain', { key: 'resources', module }, (items) => {
+    if (items.error) return
+    let i = 0
+    for (const item of cfg.resources) if (item.module === module) Object.assign(item, items[i++])
+    loadedModules.add(module)
+    cb()
+  })
+}
+function persist(...keys) {
+  const patch = Object.fromEntries(keys.map((key) => [key, cfg[key]]))
+  savePatch(patch)
+}
+function savePatch(patch, module, done, generation = cfg._generation) {
+  call('save_settings', { patch, module, _generation: generation }, (res) => {
+    if (res.error) {
+      call('bootstrap', {}, (data) => {
+        if (data.error) return
+        loadedModules.clear()
+        connectionsLoaded = false
+        Object.assign(cfg, copy(defaults), data.settings)
+        db = data.rows
+        for (const row of db) summaries.add(row)
+        revision = data.rev
+        if (side === '请求历史' || side === '回收站') switchSide(side)
+        draw()
+      })
+    } else done?.()
+  })
+}
+function detail(r, cb, fail) {
+  if (!r) return fail?.({ error: '接口不存在' })
+  if (!summaries.has(r)) return cb(r)
+  call('detail', { id: r.id }, (res) => {
+    if (res.error) return fail?.(res)
+    if (byId(r.id)?.rev !== res.rev) return fail?.({ error: '接口已变化，请重试' })
+    cb(res.row)
+  })
+}
+function refreshTab(x) {
+  const row = byId(x.data.id)
+  if (!row || x.dirty || x.saving || row.rev === x.base) return
+  detail(row, (full) => {
+    if (
+      !tabs.includes(x) ||
+      x.dirty ||
+      x.saving ||
+      x.data.id !== row.id ||
+      byId(row.id)?.rev !== row.rev
+    )
+      return
+    delete x.Query
+    delete x.Headers
+    delete x.Cookies
+    const busy = x.busy
+    Object.assign(x, newTab(full, x.mode), { busy })
+    if (!busy) x.result = x.actual = null
+    if (x === t) draw()
+    else drawTabs()
+  })
+}
+function syncWorkspace(delta, name, ai, result, id) {
+  if (delta.rev <= revision) return
+  revision = delta.rev
+  const { resources, resourceModule, ...settings } = delta.settings
+  if (name !== 'save_settings') Object.assign(cfg, settings)
+  if (resources) {
+    if (name !== 'save_settings') {
+      cfg.resources = cfg.resources
+        .filter((item) => item.module !== resourceModule)
+        .concat(resources)
+      loadedModules.delete(resourceModule)
+      for (const item of resources) loadedModules.delete(item.module)
+    } else if (resourceModule) loadedModules.add(resourceModule)
+  }
+  for (const row of delta.rows) summaries.add(row)
+  const touched = new Set(delta.rows.map((r) => r.id))
+  if (delta.deleted) touched.add(delta.deleted)
+  if (touched.size) {
+    db = db
+      .filter((r) => !touched.has(r.id))
+      .concat(delta.rows)
+      .sort((a, b) => a.pos - b.pos)
+    for (const x of [...tabs]) {
+      if (!touched.has(x.data.id)) continue
+      if (x.data.id === delta.deleted) {
+        if (x.dirty && ai) {
+          x.data.id = ''
+          x.base = null
+        } else {
+          tabs.splice(tabs.indexOf(x), 1)
+          if (t === x) t = tabs.at(-1)
+        }
+      } else refreshTab(x)
+    }
+  }
+  if (delta.snapshot && side === (delta.snapshot === 'trash' ? '回收站' : '请求历史'))
+    loadDomain(delta.snapshot, tree)
+  if ((name === 'save_settings' || name === 'push_history') && !touched.size) return
+  if (delta.deleted) draw()
+  else {
+    tree()
+    drawTabs()
+    if ('env' in settings || 'envs' in settings) {
+      $('env').innerHTML = options(
+        ['请选择环境', ...cfg.envs.map((e) => e.name)],
+        cfg.env || '请选择环境',
+      )
+      $('env').classList.toggle('unset', !cfg.env)
+      $('env').title = env().base
+    }
+  }
+  if (!t?.dirty) {
+    if (ai && (name === 'create_request' || name === 'update_request')) {
+      const row = byId(result.id || id)
+      if (row && (name === 'create_request' || !t?.data.id || t.data.id === row.id)) {
+        if (tabs.length === 1 && !t?.data.id) tabs = []
+        openRow(row)
+      }
+    } else if (name === 'apply_changes' || name === 'import_openapi') {
+      const row = db.find((r) => moduleOf(r) === result.module)
+      if (row) openRow(row, '接口')
+    }
+  }
+}
+function receive({ name, id, result: r, delta, ai, ticket, session }, enabled) {
+  if (session && session !== projectSession) return
+  $('ai').className = enabled ? 'live' : ''
+  $('ai').textContent = 'AI 控制 · ' + (enabled ? '已开启' : '已关闭')
+  if (delta) syncWorkspace(delta, name, ai, r, id)
+  if (!ai) {
+    const cb = pending.get(ticket)
+    pending.delete(ticket)
+    cb?.(r)
+    if (r?.error) note(r.error)
+    if (name === 'toggle')
+      note(enabled ? 'Agent API 已开启 · %LOCALAPPDATA%\\OnlyPost\\agent.json' : '已关闭 AI 控制')
+  } else if (enabled) note('AI · ' + (r?.error || name) + ' ' + (t?.dirty ? '已保留草稿' : ''))
+  if ((name === 'run_case' || (ai && name === 'send_request')) && !r.error) {
+    const show = (x) => {
+      if (!x || x.busy || x.data.id !== id) return
+      x.actual = null
+      x.result = r
+      x.output = 'Body'
+      x.assertions =
+        name === 'run_case' ? (r.passed ? ['✓ 用例通过'] : r.failures.map((s) => '× ' + s)) : []
+      if (x === t) {
+        if (!x.dirty) x.mode = '运行'
+        draw()
+      }
+    }
+    const x = tabs.find((z) => z.data.id === id)
+    if (x) show(x)
+    else if (!t?.dirty && byId(id) && !t?.data.id) openRow(byId(id), '运行', show)
+  }
+}
+
 function newTab(r = {}, mode = '运行') {
   const data = {
     id: '',
@@ -159,24 +327,35 @@ function newTab(r = {}, mode = '运行') {
     part: data.body || data.extra.bodyType ? 'Body' : 'Params',
     output: 'Body',
     pretty: true,
-    base: JSON.stringify(r),
+    base: byId(r.id)?.rev,
     dirty: false,
     busy: false,
   }
 }
-function openRow(r, mode) {
-  let found = r.id && tabs.find((x) => x.data.id === r.id)
-  if (!found) {
-    found = newTab(r, mode || (cfg.debug ? '运行' : '接口'))
-    tabs.push(found)
-  } else if (mode) found.mode = mode
-  select(found)
+function openRow(r, mode, done) {
+  if (!r) return
+  const intent = ++selection
+  const existing = r.id && tabs.find((x) => x.data.id === r.id)
+  const finish = (full) => {
+    if (intent !== selection) return
+    let found = existing || (r.id && tabs.find((x) => x.data.id === r.id))
+    if (!found) {
+      found = newTab(full, mode || (cfg.debug ? '运行' : '接口'))
+      tabs.push(found)
+    } else if (mode) found.mode = mode
+    select(found)
+    done?.(found)
+  }
+  if (existing) finish(existing.data)
+  else detail(r, finish)
 }
 function select(x) {
+  selection++
   t = x
   draw()
 }
 function close(x) {
+  selection++
   if (x.dirty && !confirm('关闭标签并放弃未保存的修改？')) return
   tabs.splice(tabs.indexOf(x), 1)
   if (t === x) t = tabs.at(-1)
@@ -186,6 +365,12 @@ function blank(group = '默认分组', mode = '运行') {
   openRow({ group }, mode)
 }
 function duplicate(r) {
+  if (summaries.has(r)) {
+    const intent = ++selection
+    return detail(r, (full) => {
+      if (selection === intent) duplicate(full)
+    })
+  }
   openRow({ ...r, id: '', name: (r.name || '未命名') + ' 副本' }, '修改接口')
   edit()
 }
@@ -209,23 +394,28 @@ function save(x = t) {
     })
     return
   }
-  if (r.id && JSON.stringify(byId(r.id)) !== x.base && !confirm('接口已在其他位置更新，确定覆盖？'))
-    return
+  const expectedRev = byId(r.id)?.rev
+  if (r.id && expectedRev !== x.base && !confirm('接口已在其他位置更新，确定覆盖？')) return
   if (x.saving) return
   x.saving = true
   const previous = JSON.stringify(r)
-  call(r.id ? 'update_request' : 'create_request', r, (res) => {
+  call(r.id ? 'update_request' : 'create_request', { ...r, expectedRev }, (res) => {
     x.saving = false
     if (res.error) return
     x.dirty = JSON.stringify(r) !== previous
     r.id = res.id
     if (r.extra.quick) casesOpen.add('quick')
-    x.base = JSON.stringify(byId(res.id))
+    x.base = byId(res.id)?.rev
     if (!x.dirty) {
-      x.data = newTab(byId(res.id)).data
       delete x.Headers
       delete x.Query
       delete x.Cookies
+      const version = x.base
+      detail(byId(res.id), (full) => {
+        if (x.dirty || x.saving || x.base !== version || !tabs.includes(x)) return
+        x.data = newTab(full).data
+        if (x === t) draw()
+      })
     }
     draw()
     note('已保存 · ' + r.name)
@@ -233,94 +423,10 @@ function save(x = t) {
 }
 function remove(r) {
   if (!r.id || !confirm('将「' + r.name + '」移至回收站？')) return
-  call('delete_request', { id: r.id }, (res) => {
-    if (!res.error) {
-      cfg.trash.unshift(r)
-      cfg.trash.length = Math.min(30, cfg.trash.length)
-      persist()
-      tabs = tabs.filter((x) => x.data.id !== r.id)
-      if (t?.data.id === r.id) t = tabs.at(-1)
-      draw()
-    }
+  call('recycle', {
+    id: r.id,
+    expectedRev: summaries.has(r) ? r.rev : tabs.find((x) => x.data.id === r.id)?.base,
   })
-}
-function receive({ workspace, name, id, result: r, db: rows, ai, enabled, ticket }) {
-  db = rows
-  $('ai').className = enabled ? 'live' : ''
-  $('ai').textContent = 'AI 控制 · ' + (enabled ? '已开启' : '已关闭')
-  if (workspace) {
-    syncWorkspace(workspace, name, ai, r, id)
-    if (ai) return
-  }
-  if (!ai) {
-    const cb = pending.get(ticket)
-    pending.delete(ticket)
-    cb?.(r)
-    if (r?.error) note(r.error)
-    if (name === 'toggle')
-      note(enabled ? 'Agent API 已开启 · %LOCALAPPDATA%\\OnlyPost\\agent.json' : '已关闭 AI 控制')
-    return
-  }
-  if (r.error) {
-    note('AI · ' + r.error)
-    return
-  }
-  let key = r.id || id,
-    x = tabs.find((z) => z.data.id === key),
-    row = byId(key)
-  if (name === 'send_request') {
-    if (!x && row && !t?.dirty) {
-      openRow(row, '运行')
-      x = t
-    }
-    if (x) {
-      x.actual = null
-      x.result = r
-      x.output = 'Body'
-      if (x === t) {
-        if (!x.dirty) x.mode = '运行'
-        draw()
-      }
-    }
-  } else if (name === 'delete_request' && x) {
-    if (x.dirty) {
-      x.data.id = ''
-      x.base = ''
-    } else {
-      tabs.splice(tabs.indexOf(x), 1)
-      if (t === x) t = tabs.at(-1)
-    }
-    draw()
-  } else if (['create_request', 'update_request'].includes(name) && row) {
-    if (x && !x.dirty) {
-      delete x.Query
-      delete x.Headers
-      delete x.Cookies
-      x.result = null
-      x.actual = null
-      Object.assign(x, newTab(row, x.mode))
-    }
-    if (!t?.dirty) {
-      if (!x && tabs.length === 1 && !t?.data.id) tabs = []
-      openRow(row)
-    }
-  }
-  tree()
-  drawTabs()
-  note(
-    'AI · ' +
-      {
-        create_request: '已新增',
-        update_request: '已更新',
-        delete_request: '已删除',
-        send_request: '已发送',
-        list_requests: '已查询',
-        get_request: '已查看',
-      }[name] +
-      ' ' +
-      (row?.name || '') +
-      (t?.dirty ? ' · 保留当前草稿' : ''),
-  )
 }
 function folderNames() {
   const m = currentModule()
@@ -333,6 +439,7 @@ function folderNames() {
 }
 function switchSide(s) {
   side = s
+  if (s === '请求历史' || s === '回收站') loadDomain(s === '请求历史' ? 'history' : 'trash', tree)
   document.body.classList.remove('compact')
   $('search').value = ''
   tree()
@@ -340,7 +447,7 @@ function switchSide(s) {
 function star(r) {
   if (!r.id) return
   cfg.stars = cfg.stars.includes(r.id) ? cfg.stars.filter((v) => v !== r.id) : [...cfg.stars, r.id]
-  persist()
+  persist('stars')
   tree()
   $('star').textContent = cfg.stars.includes(t?.data.id) ? '★' : '☆'
 }
@@ -351,7 +458,8 @@ function tree() {
   const list = $('list')
   list.replaceChildren()
   const q = val('search').toLowerCase(),
-    match = (r) => [r.name, r.group, r.url, r.method, r.extra?.tags].join(' ').toLowerCase().includes(q)
+    match = (r) =>
+      [r.name, r.group, r.url, r.method, r.extra?.tags].join(' ').toLowerCase().includes(q)
   function row(html, depth, action, extra, active = false) {
     let el = document.createElement('div')
     el.className = 'row' + (active ? ' active' : '')
@@ -373,7 +481,7 @@ function tree() {
     btn(list, '清空' + side, () => {
       if (confirm('确认清空' + side + '？')) {
         arr.length = 0
-        persist()
+        persist(side === '请求历史' ? 'history' : 'trash')
         tree()
       }
     })
@@ -393,7 +501,7 @@ function tree() {
               '移除记录',
               () => {
                 arr.splice(i, 1)
-                persist()
+                persist(side === '请求历史' ? 'history' : 'trash')
                 tree()
               },
             ],
@@ -434,6 +542,7 @@ function drawTabs() {
   bar.querySelector('.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
 }
 function environment() {
+  const generation = cfg._generation
   let index = cfg.envs.findIndex((e) => e.name === cfg.env)
   function show(i) {
     let item = cfg.envs[i] || { name: '', base: '', vars: {} }
@@ -460,19 +569,21 @@ function environment() {
           Object.values(vars).some((v) => typeof v !== 'string')
         )
           throw Error('请输入唯一环境名，变量值应为字符串')
-        cfg.envs[i] = { name, base, vars }
+        if (generation !== cfg._generation) throw Error('设置已更新，请关闭后重新打开环境管理')
+        cfg.envs[i] = { ...item, name, base, vars }
         cfg.env = name
-        persist()
+        persist('envs', 'env')
         draw()
       },
       '保存并启用',
     )
     $('pick').onchange = () => show($('pick').selectedIndex)
     click('dropEnv', () => {
+      if (generation !== cfg._generation) return note('设置已更新，请重新打开环境管理')
       if (cfg.envs[i] && confirm('删除此环境？')) {
         cfg.envs.splice(i, 1)
         cfg.env = cfg.envs[0]?.name || ''
-        persist()
+        persist('envs', 'env')
         $('dialog').close()
         draw()
       }
@@ -492,9 +603,13 @@ function links(id, items, active, fn) {
     )
 }
 function draw() {
+  hideFieldPopup()
   tree()
   drawTabs()
-  $('env').innerHTML = options(['请选择环境', ...cfg.envs.map((e) => e.name)], cfg.env || '请选择环境')
+  $('env').innerHTML = options(
+    ['请选择环境', ...cfg.envs.map((e) => e.name)],
+    cfg.env || '请选择环境',
+  )
   $('env').title = env().base
   $('env').classList.toggle('unset', !cfg.env)
   $('debugMode').className = cfg.debug ? 'selected' : ''
@@ -565,7 +680,8 @@ function draw() {
     for (let [title, rows] of [
       ['Query', query(r)],
       ['Path', pathRows(r)],
-      ['Headers', headerRows(r)],
+      ['Header', headerRows(r).filter((x) => x.k.toLowerCase() !== 'cookie')],
+      ['Cookie', cookieRows(r)],
     ])
       if (rows.length) grid(editor, title, rows, () => {}, true)
     if (a.operation)
@@ -651,6 +767,13 @@ function headerRows(r) {
       return kv([k, v.trim()])
     })
 }
+function cookieRows(r) {
+  return headerRows(r)
+    .filter((x) => x.k.toLowerCase() === 'cookie')
+    .flatMap((x) => x.v.split(/;\s*/))
+    .filter(Boolean)
+    .map((x) => kv(splitOnce(x, '=')))
+}
 function pathRows(r) {
   return [...new Set([...r.url.matchAll(/(?<!\{)\{([^{}]+)\}(?!\})/g)].map((m) => m[1]))].map((k) =>
     kv([k, r.extra.path[k] ?? '']),
@@ -662,81 +785,13 @@ function header(r, k, v) {
   r.headers = rows.map((h) => h.k + ': ' + h.v).join('\n')
   delete t.Headers
 }
-function grid(parent, title, rows, sync, read = false) {
-  let path = title === 'Path',
-    a = t.data.extra
-  let box = document.createElement('div')
-  parent.append(box)
-  function render() {
-    box.innerHTML =
-      '<p style="margin:12px 0 6px;color:#606679">' +
-      title +
-      ' 参数</p><table><colgroup><col width="32"><col width="23%"><col width="27%"><col width="104"><col><col width="32"></colgroup><thead><tr><th></th><th>参数名</th><th>' +
-      (t.mode === '运行' ? '参数值' : '示例值') +
-      '</th><th>类型</th><th>说明</th><th></th></tr></thead><tbody></tbody></table>'
-    let table = box.querySelector('tbody')
-    function line(item, index, fresh = false) {
-      let tr = table.insertRow(),
-        key = () => title + ':' + item.k,
-        meta = a.params?.[key()] || {}
-      if (read) {
-        tr.innerHTML =
-          '<td></td>' +
-          [item.k, item.v, meta.type || 'string', meta.desc]
-            .map((v) => '<td>' + esc(v) + '</td>')
-            .join('') +
-          '<td></td>'
-        return
-      }
-      tr.innerHTML =
-        '<td><input type="checkbox" ' +
-        (item.on ? 'checked' : '') +
-        ' ' +
-        (path || fresh ? 'disabled' : '') +
-        '></td><td><input placeholder="添加参数" ' +
-        (path ? 'readonly' : '') +
-        '></td><td><input></td><td><select>' +
-        options(['string', 'integer', 'number', 'boolean', 'array', 'object'], meta.type) +
-        '</select></td><td><input></td><td><button title="删除">×</button></td>'
-      let [on, k, v, type, desc, del] = tr.querySelectorAll('input,select,button')
-      k.value = item.k
-      v.value = item.v
-      desc.value = meta.desc || ''
-      del.hidden = path || fresh
-      function update() {
-        if (fresh) {
-          fresh = false
-          rows.push(item)
-          on.disabled = false
-          on.checked = true
-          del.hidden = false
-          line(kv(['', '']), rows.length, true)
-        }
-        Object.assign(item, { k: k.value, v: v.value, on: on.checked })
-        a.params ??= {}
-        a.params[key()] = { type: type.value, desc: desc.value }
-        sync(rows.filter((p) => p.on && p.k))
-        edit()
-      }
-      for (let el of [on, k, v, type, desc]) el.oninput = update
-      del.onclick = () => {
-        rows.splice(index, 1)
-        sync(rows.filter((p) => p.on && p.k))
-        edit()
-        render()
-      }
-    }
-    rows.forEach((r, i) => line(r, i))
-    if (!read && !path) line(kv(['', '']), rows.length, true)
-  }
-  render()
-}
 const encodeRows = (rows) =>
   new URLSearchParams(rows.map((p) => [p.k, p.v]))
     .toString()
     .replaceAll('%7B%7B', '{{')
     .replaceAll('%7D%7D', '}}')
 function panels() {
+  hideFieldPopup()
   let r = t.data,
     a = r.extra,
     d = $('detail'),
@@ -752,12 +807,7 @@ function panels() {
           (h) => !['content-type', 'cookie', 'authorization'].includes(h.k.toLowerCase()),
         ).length,
       ],
-      [
-        'Cookies',
-        headerRows(r)
-          .find((h) => h.k.toLowerCase() === 'cookie')
-          ?.v.split(';').length,
-      ],
+      ['Cookies', cookieRows(r).length],
       ['Auth'],
       ['前置操作'],
       ['后置操作', rules(a.after).length + rules(a.asserts).length],
@@ -781,31 +831,20 @@ function panels() {
       let qs = encodeRows(rows)
       $('url').value = r.url = r.url.split('?')[0] + (qs ? '?' + qs : '')
     })
-    grid(d, 'Path', pathRows(r), (rows) => (a.path = Object.fromEntries(rows.map((p) => [p.k, p.v]))))
+    grid(
+      d,
+      'Path',
+      pathRows(r),
+      (rows) => (a.path = Object.fromEntries(rows.map((p) => [p.k, p.v]))),
+    )
   } else if (part === 'Headers') {
     grid(d, 'Header', (t.Headers ??= headerRows(r)), (rows) => {
       delete t.Cookies
       r.headers = rows.map((p) => p.k + ': ' + p.v).join('\n')
     })
-    btn(d, '批量编辑', () =>
-      modal('批量编辑请求头', area('raw', r.headers), () => {
-        r.headers = val('raw')
-        delete t.Headers
-        delete t.Cookies
-        edit()
-        panels()
-      }),
-    )
   } else if (part === 'Cookies') {
-    let cookies = headerRows(r).find((p) => p.k.toLowerCase() === 'cookie')?.v || ''
-    grid(
-      d,
-      'Cookie',
-      (t.Cookies ??= cookies
-        .split(/;\s*/)
-        .filter(Boolean)
-        .map((x) => kv(splitOnce(x, '=')))),
-      (rows) => header(r, 'Cookie', rows.map((p) => p.k + '=' + p.v).join('; ')),
+    grid(d, 'Cookie', (t.Cookies ??= cookieRows(r)), (rows) =>
+      header(r, 'Cookie', rows.map((p) => p.k + '=' + p.v).join('; ')),
     )
   } else if (part === 'Auth') {
     let token = headerRows(r).find((h) => h.k.toLowerCase() === 'authorization')?.v || ''
@@ -1021,9 +1060,8 @@ function send() {
       $('send').textContent = '发 送'
       response()
     }
-    if (snapshot.extra.record !== false) cfg.history.unshift(snapshot)
-    cfg.history = cfg.history.slice(0, 50)
-    persist()
+    if (snapshot.extra.record !== false) call('push_history', snapshot)
+    if (snapshot.extra.after && cfg.envs.includes(environment)) persist('envs')
     tree()
     note(r.error || '请求完成 · HTTP ' + r.status)
   })
@@ -1046,7 +1084,8 @@ function useCase(r, c) {
   draw()
 }
 function saveCase() {
-  let r = t.data
+  const x = t,
+    r = x.data
   if (!r.name) return note('请先填写接口名称')
   ask('保存为用例', '用例 ' + (r.extra.cases.length + 1), (name) => {
     let c = {
@@ -1057,19 +1096,24 @@ function saveCase() {
       path: copy(r.extra.path),
       bodyType: r.extra.bodyType,
     }
-    if (t.result?.status && confirm('同时保存本次响应？')) c.response = t.result
+    if (x.result?.status && confirm('同时保存本次响应？')) c.response = x.result
     r.extra.cases.push(c)
     let original = byId(r.id)
     if (original) {
-      if (t.base !== JSON.stringify(original)) {
+      if (x.base !== original.rev) {
         r.extra.cases.pop()
         note('接口已变更，请先处理保存冲突')
         return
       }
-      call('update_request', { id: r.id, extra: { ...original.extra, cases: r.extra.cases } }, (res) => {
-        if (!res.error) {
-          let x = tabs.find((x) => x.data.id === r.id)
-          if (x) x.base = JSON.stringify(byId(r.id))
+      x.saving = true
+      call('save_cases', { id: r.id, expectedRev: x.base, cases: r.extra.cases }, (res) => {
+        x.saving = false
+        if (res.error) {
+          r.extra.cases = r.extra.cases.filter((v) => v !== c)
+          return
+        }
+        if (tabs.includes(x)) {
+          x.base = byId(r.id)?.rev
           casesOpen.add(r.id)
           draw()
           note('已保存用例')
@@ -1079,14 +1123,19 @@ function saveCase() {
   })
 }
 function exportData() {
+  call('export_requests', {}, (rows) => {
+    if (!rows.error) showExport(rows)
+  })
+}
+function showExport(rows) {
   let data = JSON.stringify(
-    db.map(({ id, ...r }) => r),
+    rows.map(({ id, ...r }) => r),
     null,
     2,
   )
   modal(
     '导出接口 JSON',
-    '<p>包含 ' + db.length + ' 个接口，可能含明文凭据和用例。</p>' + area('backup', data, 12),
+    '<p>包含 ' + rows.length + ' 个接口，可能含明文凭据和用例。</p>' + area('backup', data, 12),
     () => clipboard(data),
     '复制全部',
   )
@@ -1127,13 +1176,19 @@ function importData() {
         }
         tree()
         note(
-          '导入完成 · 新增 ' + added + '，跳过 ' + (rows.length - added - failed) + '，失败 ' + failed,
+          '导入完成 · 新增 ' +
+            added +
+            '，跳过 ' +
+            (rows.length - added - failed) +
+            '，失败 ' +
+            failed,
         )
       }
       next()
     },
     '导入',
   )
+  bindImportInput($('backup'))
 }
 function response() {
   $('bottom').classList.toggle('idle', !t.result)
@@ -1181,7 +1236,8 @@ function response() {
     tools.insertAdjacentHTML('beforeend', '<small>' + (json ? 'JSON' : 'Text') + '　UTF-8</small>')
   } else if (t.output === 'Header') src = r.headers || ''
   else if (t.output === 'Cookie') src = cookies.join('\n')
-  else if (t.output === '实际请求') src = t.actual ? JSON.stringify(t.actual, null, 2) : '未记录实际请求'
+  else if (t.output === '实际请求')
+    src = t.actual ? JSON.stringify(t.actual, null, 2) : '未记录实际请求'
   else
     src =
       r.error ||
@@ -1276,9 +1332,14 @@ click('sendMore', (e) =>
         let r = byId(t.data.id)
         if (!r) return note('此请求尚未保存')
         if (confirm('放弃当前修改？')) {
-          let next = newTab(r, '运行')
-          tabs[tabs.indexOf(t)] = next
-          select(next)
+          const previous = t,
+            intent = ++selection
+          detail(r, (full) => {
+            if (intent !== selection || previous !== t) return
+            const next = newTab(full, '运行')
+            tabs[tabs.indexOf(t)] = next
+            select(next)
+          })
         }
       },
     ],
@@ -1319,6 +1380,20 @@ click('more', (e) =>
     ['导出 OpenAPI 3.1', () => exportSpec()],
     ['导入接口 JSON', importData],
     ['导出接口 JSON', exportData],
+    [
+      '备份完整工作区',
+      () =>
+        call('backup_workspace', {}, (res) => {
+          if (!res.error)
+            modal(
+              '已备份工作区',
+              '<p>包含明文凭据，请妥善保管数据库和兼容 JSON。</p>' +
+                area('backupPath', res.path, 3),
+              null,
+              '关闭',
+            )
+        }),
+    ],
     ['关闭当前标签', () => t && close(t)],
     [
       '关闭其他标签',
@@ -1359,7 +1434,7 @@ click('help', () =>
 for (let flag of [true, false])
   click(flag ? 'debugMode' : 'docMode', () => {
     cfg.debug = flag
-    persist()
+    persist('debug')
     if (t) t.mode = flag ? '运行' : '接口'
     draw()
   })
@@ -1369,12 +1444,12 @@ click('wide', () => {
 })
 $('check').onchange = () => {
   cfg.check = $('check').checked
-  persist()
+  persist('check')
   response()
 }
 $('env').onchange = () => {
   cfg.env = $('env').selectedIndex ? val('env') : ''
-  persist()
+  persist('env')
   draw()
 }
 $('search').oninput = tree
@@ -1405,7 +1480,16 @@ $('resize').onlostpointercapture = () => {
   $('resize').onpointermove = null
 }
 document.onkeydown = (e) => {
-  if (e.key === 'Escape') hideMenu()
+  if (e.key === 'Escape') {
+    hideMenu()
+    hideFieldPopup()
+  }
+  if (!$('projectHome').hidden) {
+    if (!$('dialog').open && e.key === 'Escape') resumeProject()
+    if (e.ctrlKey && ['s', 'o', 't', 'n', 'w', 'enter'].includes(e.key.toLowerCase()))
+      e.preventDefault()
+    return
+  }
   if (!e.ctrlKey || $('dialog').open) return
   hideMenu()
   let fn = {
@@ -1427,11 +1511,39 @@ document.onkeydown = (e) => {
     fn()
   }
 }
-call('load_settings', {}, (s) => {
-  if (!s.error) Object.assign(cfg, s)
-  if (!Object.keys(s).length) persist()
-  call('list_requests', {}, () => {
-    if (db.length) openRow(db[0])
-    else blank()
-  })
+setupFields()
+setupProjects()
+call('bootstrap', {}, (data) => {
+  if (data.error) {
+    document.body.textContent = '读取工作区失败，请保留原件并恢复备份。' + data.error
+    return
+  }
+  installWorkspace(data)
 })
+function installWorkspace(data) {
+  projects = data.projects
+  projectSession = data.session
+  projectLabel()
+  revision = data.rev
+  Object.assign(cfg, data.settings)
+  db = data.rows
+  for (const row of db) summaries.add(row)
+  if (db.length > 500) {
+    for (const r of db) {
+      const m = moduleOf(r)
+      if (m !== moduleOf(db[0])) fold.add('module:' + m)
+      const parts = r.group.split('/')
+      for (let i = 1; i <= parts.length; i++) {
+        const g = parts.slice(0, i).join('/')
+        if (moduleOf(db[0]) !== m || !(db[0].group === g || db[0].group.startsWith(g + '/')))
+          fold.add(JSON.stringify([m, g]))
+      }
+    }
+  }
+  if (!tabs.length) {
+    if (db.length) {
+      if (!$('projectHome').hidden) draw()
+      openRow(db[0])
+    } else blank()
+  } else draw()
+}

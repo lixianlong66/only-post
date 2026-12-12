@@ -1,5 +1,8 @@
 use super::*;
+use crate::storage::{self as sql, Sql};
+use rusqlite::{Connection, OptionalExtension};
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 pub fn text<'a>(v: &'a V, k: &str) -> &'a str {
     v[k].as_str().unwrap_or_default()
 }
@@ -30,7 +33,7 @@ fn modules<'a>(db: &'a [V], cfg: &'a V) -> BTreeSet<&'a str> {
         )
         .collect()
 }
-fn defaults(mut cfg: V) -> V {
+pub fn defaults(mut cfg: V) -> V {
     let defaults = json!({"env":"开发环境","envs":[{"name":"开发环境","base":"http://localhost:8080","vars":{}}],"modules":["默认模块"],"resources":[],"folders":[],"moduleFolders":{},"specs":{}});
     for (k, v) in defaults.as_object().unwrap() {
         if cfg.get(k).is_none() {
@@ -39,112 +42,143 @@ fn defaults(mut cfg: V) -> V {
     }
     cfg
 }
+
+#[derive(Default)]
+struct Changes {
+    rows: Vec<V>,
+    front: Option<String>,
+    delete: Option<String>,
+    snapshot: Option<(&'static str, V)>,
+    settings: serde_json::Map<String, V>,
+    scope: Option<String>,
+}
 struct Preview {
     key: String,
-    db: Vec<V>,
-    cfg: V,
+    revision: i64,
+    changes: Changes,
     report: V,
 }
 pub struct Store {
-    pub db: Vec<V>,
-    pub cfg: V,
-    file: std::path::PathBuf,
+    pub conn: Connection,
+    dir: PathBuf,
     preview: Option<Preview>,
+    pub event: V,
 }
 impl Store {
     pub fn load(dir: &Path) -> io::Result<Self> {
-        let file = dir.join("workspace-v2.json");
-        let (db, cfg) = if file.exists() {
-            let mut v: V = serde_json::from_slice(&fs::read(&file)?)?;
-            (
-                serde_json::from_value(v["requests"].take())?,
-                v["settings"].take(),
-            )
-        } else {
-            let old = dir.join("requests.json");
-            let db = if old.exists() {
-                serde_json::from_slice(&fs::read(old)?)?
-            } else {
-                vec![]
-            };
-            (
-                db,
-                settings(&dir.join("settings.json"), "load_settings", &V::Null)?,
-            )
-        };
         Ok(Self {
-            db,
-            cfg: defaults(cfg),
-            file,
+            conn: sql::open(dir)?,
+            dir: dir.to_owned(),
             preview: None,
+            event: V::Null,
         })
     }
+    pub fn network(&self, id: &str) -> io::Result<(V, V)> {
+        let (row, _) = sql::get(&self.conn, id)?;
+        Ok((row, sql::config(&self.conn, &["env", "envs"], None)?))
+    }
+    fn commit(&mut self, revision: i64, changes: Changes) -> io::Result<()> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .io()?;
+        if sql::revision(&tx)? != revision {
+            return Err(err("工作区已变化，请重新加载或预览"));
+        }
+        let mut patch = json!({});
+        let mut updated = Vec::new();
+        let rev = revision + 1;
+        if let Some(id) = &changes.delete
+            && tx.execute("DELETE FROM requests WHERE id=?", [id]).io()? != 1
+        {
+            return Err(err("接口不存在"));
+        }
+        if let Some((key, row)) = &changes.snapshot {
+            let limit = if *key == "history" { 50 } else { 30 };
+            tx.execute("INSERT INTO items(domain,pos,value) SELECT ?1,COALESCE(MIN(pos),0)-1,?2 FROM items WHERE domain=?1",rusqlite::params![key,row.to_string()]).io()?;
+            tx.execute("DELETE FROM items WHERE domain=?1 AND pos IN (SELECT pos FROM items WHERE domain=?1 ORDER BY pos LIMIT -1 OFFSET ?2)",rusqlite::params![key,limit]).io()?;
+            tx.execute("INSERT OR IGNORE INTO settings VALUES(?,'[]')", [key])
+                .io()?;
+        }
+        let mut end: i64 = tx
+            .query_row("SELECT COALESCE(MAX(pos),-1) FROM requests", [], |r| {
+                r.get(0)
+            })
+            .io()?;
+        for row in changes.rows {
+            let id = text(&row, "id");
+            let pos = if changes.front.as_deref() == Some(id) {
+                tx.query_row("SELECT COALESCE(MIN(pos),0)-1 FROM requests", [], |r| {
+                    r.get(0)
+                })
+                .io()?
+            } else {
+                tx.query_row("SELECT pos FROM requests WHERE id=?", [id], |r| r.get(0))
+                    .optional()
+                    .io()?
+                    .unwrap_or_else(|| {
+                        end += 1;
+                        end
+                    })
+            };
+            updated.push(sql::put(&tx, &row, pos, rev)?)
+        }
+        for (k, v) in changes.settings {
+            sql::write_domain(&tx, &k, &v, changes.scope.as_deref())?;
+            if k == "resources" {
+                patch["resources"] = V::Array(
+                    v.as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|x| json!({"name":x["name"],"module":x["module"],"kind":x["kind"]}))
+                        .collect(),
+                );
+                patch["resourceModule"] = json!(changes.scope);
+            } else if sql::UI.contains(&k.as_str()) {
+                patch[&k] = v
+            }
+        }
+        tx.execute("UPDATE state SET revision=?", [rev]).io()?;
+        tx.commit().io()?;
+        self.preview = None;
+        self.event = json!({"rev":rev,"rows":updated,"deleted":changes.delete,"snapshot":changes.snapshot.map(|x|x.0),"settings":patch});
+        Ok(())
+    }
+
     pub fn execute(&mut self, n: &str, a: &V) -> io::Result<V> {
-        if n == "load_settings" {
-            return Ok(self.cfg.clone());
-        }
-        if n == "validate_openapi" {
-            spec::validate(&a["document"])?;
-            return Ok(json!({"valid":true}));
-        }
-        let mut db = self.db.clone();
-        let mut cfg = self.cfg.clone();
+        self.event = V::Null;
+        let c = &self.conn;
+        let id = text(a, "id");
         let m = a["module"].as_str().unwrap_or("默认模块");
         if m.trim().is_empty() {
             return Err(err("模块不能为空"));
         }
-        let result = match n {
-            "save_settings" => {
-                if !a.is_object() || a["_generation"] != cfg["_generation"] {
-                    return Err(err("设置已被其他操作更新，请重试"));
-                }
-                let specs = cfg["specs"].take();
-                let old = cfg["resources"].clone();
-                cfg = defaults(a.clone());
-                cfg["specs"] = specs;
-                if cfg["resources"] != old {
-                    let changed: BTreeSet<_> = old
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .chain(cfg["resources"].as_array().unwrap())
-                        .filter(|r| {
-                            r["kind"] == "数据模型"
-                                && !(old.as_array().unwrap().contains(r)
-                                    && cfg["resources"].as_array().unwrap().contains(r))
-                        })
-                        .map(|r| text(r, "module").to_owned())
-                        .collect();
-                    for module in changed {
-                        spec::refresh(&mut db, &cfg, &module)?
-                    }
-                }
-                json!({"ok":true})
+        match n {
+            "bootstrap" => {
+                let mut cfg = sql::config(c, sql::UI, None)?;
+                cfg["resources"] = sql::resource_index(c)?;
+                let mut res = json!({"settings":cfg,"rev":sql::revision(c)?});
+                res["rows"] = sql::list(c, true)?;
+                return Ok(res);
             }
-            "sync_openapi" | "preview_changes" | "import_openapi" => {
-                let mut report = spec::import(&mut db, &mut cfg, m, &a["document"])?;
-                if n != "import_openapi" {
-                    let key = token();
-                    report["previewId"] = json!(key);
-                    self.preview = Some(Preview {
-                        key,
-                        db,
-                        cfg,
-                        report: report.clone(),
-                    });
-                    return Ok(report);
+            "load_domain" => {
+                let key = text(a, "key");
+                if !matches!(key, "connections" | "history" | "trash" | "resources") {
+                    return Err(err("未知设置"));
                 }
-                if self.cfg["specs"].get(m).is_some()
-                    || report["changes"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .any(|x| !text(x, "action").starts_with("create"))
-                    || !report["warnings"].as_array().unwrap().is_empty()
-                {
-                    return Err(err("已有定义或存在警告，请先使用 preview_changes"));
-                }
-                report
+                return Ok(sql::read_domain(c, key, Some(m))?.unwrap_or(json!([])));
+            }
+            "backup_workspace" => return Ok(json!({"path":sql::backup(c,&self.dir)?})),
+            "export_requests" => return Ok(V::Array(sql::rows(c, None)?)),
+            "list_requests" => return sql::list(c, false),
+            "get_request" => return Ok(sql::get(c, id)?.0),
+            "detail" => {
+                let (row, rev) = sql::get(c, id)?;
+                return Ok(json!({"row":row,"rev":rev}));
+            }
+            "validate_openapi" => {
+                spec::validate(&a["document"])?;
+                return Ok(json!({"valid":true}));
             }
             "apply_changes" => {
                 if !self
@@ -155,45 +189,312 @@ impl Store {
                     return Err(err("预览过期或工作区已变化，请重新预览"));
                 }
                 let p = self.preview.take().unwrap();
-                db = p.db;
-                cfg = p.cfg;
-                p.report
+                self.commit(p.revision, p.changes)?;
+                return Ok(p.report);
             }
-            "export_openapi" => {
-                let doc = spec::document(&db, &cfg, m)?;
-                spec::validate(&doc)?;
-                return Ok(doc);
+            _ => (),
+        }
+        let revision = sql::revision(c)?;
+        let mut changes = Changes::default();
+        let mut db = vec![];
+        let mut cfg = json!({});
+        let mut scope = Some(m);
+        let mut has_operation = false;
+        let mut extra_arg = None;
+        let mut module_names = BTreeSet::new();
+        match n {
+            "push_history" => {
+                if !a.is_object() {
+                    return Err(err("无效历史记录"));
+                }
+                changes.snapshot = Some(("history", a.clone()));
+                self.commit(revision, changes)?;
+                return Ok(json!({"ok":true}));
             }
-            "list_requests" | "get_request" | "update_request" | "create_request"
-            | "delete_request" => {
-                let r = manage(&mut db, n, a)?;
+            "save_settings" => {
+                let patch = a["patch"].as_object().ok_or_else(|| err("缺少设置"))?;
+                if a["_generation"] != sql::read_domain(c, "_generation", None)?.unwrap_or(V::Null)
+                {
+                    return Err(err("设置已被其他操作更新，请重试"));
+                }
+                validate_patch(patch)?;
+                let mut keys: Vec<_> = patch.keys().map(String::as_str).collect();
+                if patch.contains_key("resources") {
+                    keys.push("specs");
+                }
+                cfg = sql::config(c, &keys, scope)?;
+                if let Some(items) = patch.get("resources") {
+                    let models = |v: &V| {
+                        v.as_array()
+                            .unwrap()
+                            .iter()
+                            .filter(|x| x["kind"] == "数据模型")
+                            .cloned()
+                            .collect::<Vec<_>>()
+                    };
+                    if models(items) != models(&cfg["resources"]) {
+                        db = sql::rows(c, scope)?
+                    }
+                }
+            }
+            "create_request" | "update_request" | "delete_request" | "recycle" | "save_cases"
+            | "move_request" | "get_mock" | "save_mock" | "list_cases" | "create_case"
+            | "update_case" | "delete_case" => {
+                if n != "create_request" {
+                    let (row, version) = sql::get(c, id)?;
+                    if a.get("expectedRev")
+                        .is_some_and(|x| x.as_i64() != Some(version))
+                    {
+                        return Err(err("接口已更新，请重新加载或确认覆盖"));
+                    }
+                    db.push(row)
+                }
+                if matches!(n, "delete_request" | "recycle") {
+                    changes.delete = Some(id.to_owned());
+                    if n == "recycle" {
+                        changes.snapshot = Some(("trash", db.pop().unwrap()))
+                    }
+                    self.commit(revision, changes)?;
+                    return Ok(json!({"id":id}));
+                }
                 if matches!(n, "create_request" | "update_request")
                     && a["extra"].get("operation").is_some()
                 {
                     if !a["extra"]["operation"].is_object() {
                         return Err(err("operation 应为对象"));
                     }
-                    let module = module(&db[0]).to_owned();
-                    spec::refresh(&mut db, &cfg, &module)?;
-                    spec::validate(&spec::document(&db, &cfg, &module)?)?;
+                    let target = module(a);
+                    scope = Some(target);
+                    // Unchanged definitions (e.g. saving debug headers) only need one row.
+                    has_operation = db.first().is_none_or(|old| {
+                        module(old) != target
+                            || old["extra"]["operation"] != a["extra"]["operation"]
+                            || old["extra"]["quick"] != a["extra"]["quick"]
+                            || a.get("method").is_some_and(|v| v != &old["method"])
+                            || (a.get("url").is_some() && spec::path(a) != spec::path(old))
+                    });
+                    if has_operation {
+                        cfg = sql::config(c, &["resources", "specs"], scope)?;
+                        let related = sql::rows(c, scope)?;
+                        db.extend(related.into_iter().filter(|x| x["id"] != id));
+                    }
+                }
+                if matches!(n, "move_request" | "save_cases") {
+                    let mut extra = db[0].get("extra").cloned().unwrap_or(json!({}));
+                    if n == "save_cases" {
+                        if !a["cases"].is_array() {
+                            return Err(err("无效用例"));
+                        }
+                        extra["cases"] = a["cases"].clone();
+                        extra_arg = Some(json!({"id":id,"extra":extra}));
+                    } else {
+                        extra["module"] = json!(m);
+                        extra["quick"] = json!(a["quick"] == true);
+                        extra_arg = Some(json!({"id":id,"group":a["group"],"extra":extra}));
+                    }
+                }
+            }
+            "list_modules" | "create_module" | "update_module" | "delete_module" => {
+                scope = Some(text(a, "name"));
+                cfg = sql::config(
+                    c,
+                    &["modules", "moduleFolders", "resources", "specs"],
+                    scope,
+                )?;
+                module_names.extend(
+                    cfg["modules"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter_map(V::as_str)
+                        .map(str::to_owned),
+                );
+                module_names.extend(c.prepare("SELECT DISTINCT module FROM requests UNION SELECT module FROM items WHERE domain='resources'").io()?.query_map([],|r|r.get::<_,String>(0)).io()?.collect::<rusqlite::Result<Vec<_>>>().io()?);
+                if n == "list_modules" {
+                    return Ok(json!(module_names));
+                }
+                let new = text(a, "newName");
+                if (n == "create_module" && module_names.contains(text(a, "name")))
+                    || (n == "update_module"
+                        && (new.trim().is_empty() || module_names.contains(new)))
+                {
+                    return Err(err("名称已存在或无效"));
+                }
+                if n != "create_module" {
+                    db = sql::rows(c, scope)?
+                }
+            }
+            "list_folders" | "create_folder" | "delete_folder" | "move_folder" => {
+                cfg = sql::config(c, &["modules", "folders", "moduleFolders"], None)?;
+                if n == "move_folder" {
+                    db = sql::rows(c, scope)?
+                } else {
+                    db = c
+                        .prepare("SELECT DISTINCT folder FROM requests WHERE module=?")
+                        .io()?
+                        .query_map([m], |r| {
+                            Ok(json!({"group":r.get::<_,Option<String>>(0)?,"extra":{"module":m}}))
+                        })
+                        .io()?
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                        .io()?;
+                }
+            }
+            "list_environments" | "save_environment" | "select_environment" | "set_variable"
+            | "delete_environment" => {
+                cfg = sql::config(c, &["env", "envs"], None)?;
+            }
+            _ => {
+                cfg = sql::config(c, &["resources", "specs", "modules"], scope)?;
+                if matches!(
+                    n,
+                    "preview_changes"
+                        | "sync_openapi"
+                        | "import_openapi"
+                        | "export_openapi"
+                        | "get_model_references"
+                        | "create_model"
+                        | "update_model"
+                        | "delete_model"
+                ) {
+                    db = sql::rows(c, scope)?;
+                }
+            }
+        }
+        if n.starts_with("list_") || n.starts_with("get_") || n == "validate_schema" {
+            return execute_tool(&mut db, &mut cfg, n, a, m);
+        }
+        if n == "export_openapi" {
+            let doc = spec::document(&db, &cfg, m)?;
+            spec::validate(&doc)?;
+            return Ok(doc);
+        }
+        let before = cfg.clone();
+        // Keep only the original serialized rows during module reconciliation. A preview
+        // retains the resulting delta, never a second live workspace.
+        let previous: std::collections::HashMap<_, _> = db
+            .iter()
+            .filter(|v| v["id"].is_string())
+            .map(|v| (text(v, "id").to_owned(), v.to_string()))
+            .collect();
+        let result = match n {
+            "save_settings" => {
+                cfg.as_object_mut()
+                    .unwrap()
+                    .extend(a["patch"].as_object().unwrap().clone());
+                if cfg["resources"] != before["resources"] {
+                    if cfg["resources"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|v| v["module"] != m)
+                    {
+                        return Err(err("资源模块不匹配"));
+                    }
+                    if !db.is_empty() {
+                        spec::refresh(&mut db, &cfg, m)?;
+                    }
+                }
+                json!({"ok":true})
+            }
+            "preview_changes" | "sync_openapi" | "import_openapi" => {
+                let report = spec::import(&mut db, &mut cfg, m, &a["document"])?;
+                if n == "import_openapi"
+                    && (before["specs"].get(m).is_some()
+                        || report["changes"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|x| !text(x, "action").starts_with("create"))
+                        || !report["warnings"].as_array().unwrap().is_empty())
+                {
+                    return Err(err("已有定义或存在警告，请先使用 preview_changes"));
+                }
+                report
+            }
+            "create_request" | "update_request" | "save_cases" | "move_request" => {
+                let current = if n == "create_request" {
+                    None
+                } else {
+                    Some(db.remove(0))
+                };
+                let row = edit_request(current, extra_arg.as_ref().unwrap_or(a))?;
+                let r = json!({"id":row["id"]});
+                db.insert(0, row);
+                changes.front = Some(text(&r, "id").to_owned());
+                if has_operation {
+                    let target = scope.unwrap();
+                    spec::refresh(&mut db, &cfg, target)?;
+                    spec::validate(&spec::document(&db, &cfg, target)?)?;
                 }
                 r
             }
             _ => execute_tool(&mut db, &mut cfg, n, a, m)?,
         };
-        if self.db != db || self.cfg != cfg {
-            if self.cfg != cfg && n != "save_settings" {
-                cfg["_generation"] = json!(token())
+        for row in db {
+            if !row["id"].is_string() {
+                continue;
             }
-            let bytes = serde_json::to_vec(&json!({"requests":db,"settings":cfg}))?;
-            save_json(&self.file, &bytes)?;
-            self.db = db;
-            self.cfg = cfg;
-            self.preview = None;
+            let key = text(&row, "id");
+            let changed = previous.get(key) != Some(&row.to_string());
+            if changed || changes.front.as_deref() == Some(key) {
+                changes.rows.push(row)
+            }
+        }
+        changes.scope = scope.map(str::to_owned);
+        for (k, v) in cfg.as_object().unwrap() {
+            if before.get(k) != Some(v) {
+                changes.settings.insert(k.clone(), v.clone());
+            }
+        }
+        if !changes.settings.is_empty() && n != "save_settings" {
+            changes
+                .settings
+                .insert("_generation".to_owned(), json!(token()));
+        }
+        if matches!(n, "preview_changes" | "sync_openapi") {
+            let key = token();
+            let mut report = result;
+            report["previewId"] = json!(key);
+            self.preview = Some(Preview {
+                key,
+                revision,
+                changes,
+                report: report.clone(),
+            });
+            return Ok(report);
+        }
+        if !changes.rows.is_empty() || !changes.settings.is_empty() {
+            self.commit(revision, changes)?;
         }
         Ok(result)
     }
 }
+fn validate_patch(patch: &serde_json::Map<String, V>) -> io::Result<()> {
+    for key in patch.keys() {
+        if !matches!(
+            key.as_str(),
+            "debug"
+                | "check"
+                | "proxy"
+                | "env"
+                | "envs"
+                | "modules"
+                | "folders"
+                | "moduleFolders"
+                | "stars"
+                | "commonFields"
+                | "resources"
+                | "connections"
+                | "trash"
+                | "history"
+        ) {
+            return Err(err("未知设置域"));
+        }
+    }
+    sql::validate_cfg(&V::Object(patch.clone()))
+}
+
 fn execute_tool(db: &mut [V], cfg: &mut V, n: &str, a: &V, m: &str) -> io::Result<V> {
     let name = text(a, "name");
     let new = text(a, "newName");
@@ -351,9 +652,12 @@ fn execute_tool(db: &mut [V], cfg: &mut V, n: &str, a: &V, m: &str) -> io::Resul
                     if !vars.values().all(V::is_string) {
                         return Err(err("变量值必须是字符串"));
                     }
+                    if envs[i]["vars"].is_null() {
+                        envs[i]["vars"] = json!({})
+                    }
                     envs[i]["vars"]
                         .as_object_mut()
-                        .unwrap()
+                        .ok_or_else(|| err("环境变量必须为对象"))?
                         .extend(vars.clone());
                 }
             }
@@ -577,8 +881,10 @@ pub fn run_case(mut r: V, name: &str, cfg: &V) -> io::Result<V> {
             }
         });
         if !got.is_some_and(|g| {
-            g.as_str()
-                .map_or_else(|| g.to_string() == v.trim(), |s| s == v.trim())
+            g.as_str().map_or_else(
+                || serde_json::to_string(g).is_ok_and(|json| json == v.trim()),
+                |s| s == v.trim(),
+            )
         }) {
             failures.push(format!("断言失败 {k}"))
         }

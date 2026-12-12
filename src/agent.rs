@@ -56,10 +56,14 @@ fn catalog() -> V {
     json!({"tools":tools})
 }
 
+pub type Auth = Arc<Mutex<Option<String>>>;
+pub fn revoked(req: Request) {
+    error(req, 401, "会话已失效")
+}
 pub struct Api {
     file: PathBuf,
     url: String,
-    auth: Arc<Mutex<Option<String>>>,
+    pub auth: Auth,
 }
 impl Api {
     pub fn new(file: PathBuf, proxy: EventLoopProxy<Msg>) -> Self {
@@ -136,13 +140,13 @@ impl Api {
         });
         Self { file, url, auth }
     }
-    pub fn set_enabled(&self, enabled: bool) -> io::Result<()> {
+    pub fn set_enabled(&self, enabled: bool, project: &str) -> io::Result<()> {
         let mut auth = self.auth.lock().unwrap();
         if enabled {
             let key = token();
             fs::write(
                 &self.file,
-                serde_json::to_vec(&json!({"baseUrl":self.url,"token":key}))?,
+                serde_json::to_vec(&json!({"baseUrl":self.url,"token":key,"projectId":project}))?,
             )?;
             *auth = Some(format!("Bearer {key}"));
         } else {
