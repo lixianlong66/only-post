@@ -10,7 +10,7 @@ let file = join(dir, 'OnlyPost', 'agent.json')
 import { mkdirSync, readdirSync, copyFileSync } from 'node:fs'
 let exe = resolve(process.argv[2])
 const old = resolve(process.argv[3])
-const root = join(dir, 'OnlyPost')
+let root = join(dir, 'OnlyPost')
 mkdirSync(root)
 let app
 async function start(interrupt = false) {
@@ -107,6 +107,108 @@ async function until(ui, test) {
     await pause(50)
   }
   throw Error('timeout: ' + test)
+}
+// Supply the 0.3 release as the third executable to exercise real upgrades.
+async function verifyUnified(oldProjects, current, initial) {
+  const { DatabaseSync } = await import('node:sqlite')
+  function fresh() {
+    dir = mkdtempSync(join(tmpdir(), 'onlypost-merge-'))
+    root = join(dir, 'OnlyPost')
+    file = join(root, 'agent.json')
+    mkdirSync(root)
+  }
+  fresh()
+  writeFileSync(join(root, 'workspace-v2.json'), initial)
+  exe = oldProjects
+  cfg = await start()
+  const oldUI = await connect()
+  await until(oldUI, 't?.data.id==="x0"')
+  await call('update_request', { id: 'x99', name: 'before merge' })
+  const oldList = await call('list_requests')
+  assert.equal(oldList[0].id, 'x99')
+  await oldUI("showProjects();document.querySelector('.projectStar').click()")
+  await until(oldUI, 'projects[0].favorite && !projectBusy')
+  await oldUI("$('newProject').click();$('projectName').value='第二项目';$('confirm').click()")
+  await until(oldUI, "projects.length===2 && $('projectHome').hidden")
+  await oldUI("$('ai').click()")
+  await until(oldUI, "$('ai').classList.contains('live')")
+  cfg = JSON.parse(readFileSync(file))
+  globalThis.last = cfg.token
+  const second = cfg.projectId
+  assert.notEqual(second, 'default')
+  const r = await call('create_request', { name: 'B only', url: '/b' })
+  await oldUI(
+    "call('push_history',{name:'B history',url:'/b',method:'GET'},()=>window.historySaved=true)",
+  )
+  await until(oldUI, 'window.historySaved')
+  await stop()
+  assert.ok(existsSync(join(root, 'projects', second, 'only-post.db')))
+  exe = current
+  await start(true)
+  assert.ok(readdirSync(root).some((n) => n.startsWith('migration-')))
+  cfg = await start()
+  assert.equal(cfg.projectId, second)
+  assert.equal((await call('get_request', r)).name, 'B only')
+  await call('get_request', { id: 'x99' }, 404)
+  const ui = await connect()
+  await until(
+    ui,
+    "projects[0].name==='第二项目' && projects[1].favorite && t?.data.name==='B only' && !pending.size",
+  )
+  await ui("loadDomain('history',()=>window.h=cfg.history)")
+  await until(ui, "window.h?.[0].name==='B history'")
+  const backup = readdirSync(root).filter((n) => /^before-unified-[0-9a-f]{32}$/.test(n))
+  assert.ok(backup.length >= 1)
+  for (const path of ['only-post.db', 'projects.db', join('projects', second, 'only-post.db')])
+    assert.ok(existsSync(join(root, backup[0], path)))
+  await call('update_request', { id: r.id, name: 'after merge' })
+  await ui("call('backup_workspace',{},value=>window.unified=value)")
+  await until(ui, '!!window.unified')
+  const path = await ui('window.unified.path')
+  assert.equal(JSON.parse(readFileSync(join(path, 'workspace-v2.json'))).requests.length, 1)
+  await stop()
+  const snapshot = join(path, 'only-post.db')
+  const db = new DatabaseSync(snapshot, { readOnly: true })
+  try {
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 2)
+    assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok')
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [])
+    assert.equal(db.prepare('SELECT count(*) n FROM projects').get().n, 2)
+    assert.equal(
+      db.prepare("SELECT count(*) n FROM requests WHERE project_id='default'").get().n,
+      10000,
+    )
+    assert.equal(db.prepare('SELECT count(*) n FROM requests WHERE project_id=?').get(second).n, 1)
+  } finally {
+    db.close()
+  }
+  cfg = await start()
+  assert.equal((await call('get_request', r)).name, 'after merge')
+  await stop()
+  assert.equal(
+    readdirSync(root).filter((n) => /^before-unified-[0-9a-f]{32}$/.test(n)).length,
+    backup.length,
+  )
+  fresh()
+  copyFileSync(snapshot, join(root, 'only-post.db'))
+  cfg = await start()
+  assert.equal(cfg.projectId, second)
+  assert.equal((await call('get_request', r)).name, 'after merge')
+  const restoreUI = await connect()
+  await until(restoreUI, "t?.data.name==='after merge' && !pending.size")
+  await restoreUI("showProjects();document.querySelectorAll('.openProject')[1].click()")
+  await until(restoreUI, "projects[0].id==='default' && db.length===10000 && t?.data.id==='x99'")
+  await restoreUI("$('ai').click()")
+  await until(restoreUI, "$('ai').classList.contains('live')")
+  cfg = JSON.parse(readFileSync(file))
+  assert.deepEqual(await call('list_requests'), oldList)
+  assert.equal((await call('get_request', { id: 'x99' })).name, 'before merge')
+  await call('get_request', r, 404)
+  assert.ok(!existsSync(join(root, 'projects.db')) && !existsSync(join(root, 'projects')))
+  await stop()
+  console.log(
+    'PASS: 0.3 project databases, staged merge interruption and resume, 10,001 rows, metadata, history, once-only migration, all projects restored from one database',
+  )
 }
 try {
   const path = join(root, 'workspace-v2.json')
@@ -219,6 +321,8 @@ try {
   console.log(
     'PASS: 100 individually acknowledged writes, restart, SQLite backup, restore and old EXE downgrade',
   )
+  if (process.argv[4])
+    await verifyUnified(resolve(process.argv[4]), resolve(process.argv[2]), initial)
 } finally {
   await stop()
 }

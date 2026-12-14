@@ -157,6 +157,7 @@ function drawDirectory(rows, row, match, q) {
         ['调试', () => openRow(r, '运行')],
         ['设计', () => openRow(r, '修改接口')],
         ['文档预览', () => openRow(r, '接口')],
+        ['导出 OpenAPI JSON', () => exportSpec(moduleOf(r), { id: r.id }, r.name)],
         ['复制接口', () => duplicate(r)],
         ['切换收藏', () => star(r)],
         ['删除', () => remove(r)],
@@ -214,6 +215,7 @@ function drawDirectory(rows, row, match, q) {
       () => toggle(fold, mk),
       [
         ['模块概览', () => moduleOverview(m)],
+        ['导入 OpenAPI JSON', () => importCenter({ module: m })],
         ['导出 OpenAPI 3.1', () => exportSpec(m)],
         ['新建 HTTP 接口', () => newHttp(m)],
         ['新建目录', () => editDirectory(m)],
@@ -242,6 +244,8 @@ function drawDirectory(rows, row, match, q) {
     let api = row(icon('api') + '接口' + arrow(!fold.has(ak) || q), 1, () => toggle(fold, ak), [
       ['新建接口', () => newHttp(m)],
       ['新建目录', () => editDirectory(m)],
+      ['导入 OpenAPI JSON', () => importCenter({ module: m, folder: '默认分组' })],
+      ['导出 OpenAPI JSON', () => exportSpec(m)],
     ])
     api.classList.add('sectionRow')
     dropZone(api, m, '默认分组')
@@ -264,6 +268,8 @@ function drawDirectory(rows, row, match, q) {
             [
               ['新建接口', () => newHttp(m, g)],
               ['新建子目录', () => editDirectory(m, '', g + '/')],
+              ['导入 OpenAPI JSON', () => importCenter({ module: m, folder: g })],
+              ['导出 OpenAPI JSON', () => exportSpec(m, { folder: g }, g)],
               ['重命名 / 移动', () => editDirectory(m, g)],
               [
                 '删除空目录',
@@ -521,7 +527,7 @@ function projectSettings(e) {
           '本地数据',
           '<p>当前项目 ID 为 ' +
             esc(projects[0].id) +
-            '。</p><p>接口、请求历史、环境和资源以明文保存在 %LOCALAPPDATA%\\OnlyPost。仅在本地使用，导出前请检查敏感信息。</p>',
+            '。</p><p>所有项目共用 %LOCALAPPDATA%\\OnlyPost\\only-post.db。接口、请求历史、环境和资源按项目分开，以明文保存。仅在本地使用，导出前请检查敏感信息。</p>',
         ),
     ],
   ])

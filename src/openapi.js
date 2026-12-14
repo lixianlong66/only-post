@@ -1,7 +1,7 @@
-function previewOpenapi(documentInput, module) {
+function previewOpenapi(documentInput, module, folder) {
   const el = $('apiInput')
   $('confirm').disabled = true
-  call('preview_changes', { document: documentInput, module }, (report) => {
+  call('preview_changes', { document: documentInput, module, folder }, (report) => {
     if (!el?.isConnected || !$('dialog').open) return
     $('confirm').disabled = false
     if (report.error) {
@@ -31,10 +31,11 @@ function previewOpenapi(documentInput, module) {
       .map((s) => '<p class="specWarning">' + esc(s) + '</p>')
       .join('')
     modal(
-      '同步预览 · ' + module,
+      '同步预览 · ' + module + (folder ? ' / ' + folder : ''),
       '<div id="specPreview"><p>OpenAPI 3.1　·　保留未列出的 ' +
         report.retained.length +
         ' 个接口，不发送请求。</p>' +
+        (folder ? '<p>数据模型由整个模块共享，请核对模型变更。</p>' : '') +
         warnings +
         '<table><thead><tr><th>变更</th><th>名称</th><th>定义</th></tr></thead><tbody>' +
         rows +
@@ -50,8 +51,15 @@ function previewOpenapi(documentInput, module) {
             return
           }
           $('dialog').close()
+          if (folder) {
+            fold.delete('module:' + module)
+            fold.delete('api:' + module)
+            const parts = folder.split('/')
+            for (let i = 1; i <= parts.length; i++)
+              fold.delete(JSON.stringify([module, parts.slice(0, i).join('/')]))
+          }
           switchSide('接口管理')
-          note('已同步模块 ' + module)
+          note('已同步 ' + module + (folder ? ' / ' + folder : ''))
         })
         return false
       },
@@ -59,22 +67,32 @@ function previewOpenapi(documentInput, module) {
     )
   })
 }
-function exportSpec(module = currentModule()) {
-  call('export_openapi', { module }, (r) => {
+function exportSpec(module = currentModule(), scope = {}, label = module) {
+  call('export_openapi', { module, ...scope }, (r) => {
     if (r.error) {
       modal('导出检查未通过', '<p>' + esc(r.error) + '</p>')
       return
     }
     const text = JSON.stringify(r, null, 2)
     modal(
-      'OpenAPI 3.1 · ' + module,
+      'OpenAPI 3.1 · ' + label,
       '<div id="exportSpec"><p>包含文档中的示例和扩展字段，请检查敏感信息后分享。</p>' +
         area('specText', text, 15) +
-        '<section><button type="button" class="box" id="copySpec">复制 JSON</button><small id="specCopyResult"></small></section></div>',
+        '<section><button type="button" class="box" id="copySpec">复制 JSON</button><button type="button" class="primary" id="downloadSpec">下载 openapi.json</button><small id="specCopyResult"></small></section></div>',
       null,
       '关闭',
     )
     $('specText').readOnly = true
+    click('downloadSpec', () => {
+      const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }))
+      const link = document.createElement('a')
+      link.href = url
+      link.download = 'openapi.json'
+      document.body.append(link)
+      link.click()
+      link.remove()
+      setTimeout(() => URL.revokeObjectURL(url), 60000)
+    })
     click('copySpec', async () => {
       const box = $('specText')
       box.select()

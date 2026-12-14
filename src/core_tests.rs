@@ -17,7 +17,7 @@ fn with_store(test: impl FnOnce(&mut Store)) {
     fs::remove_dir_all(dir).unwrap()
 }
 fn all(s: &Store) -> Vec<V> {
-    sql::rows(&s.conn, None).unwrap()
+    sql::rows(&s.conn, &s.project_id, None).unwrap()
 }
 #[test]
 fn preview_roundtrip_and_manual_edits() {
@@ -166,7 +166,7 @@ fn legacy_migration_and_read_only_tools() {
             .unwrap(),
         json!([])
     );
-    assert_eq!(sql::revision(&s.conn).unwrap(), 0);
+    assert_eq!(sql::revision(&s.conn, &s.project_id).unwrap(), 0);
     s.execute("update_request", &json!({"id":"legacy","name":"new"}))
         .unwrap();
     assert_eq!(fs::read_to_string(&old).unwrap(), data);
@@ -210,7 +210,7 @@ fn empty_or_single_legacy_file() {
                 assert_eq!(ui["rows"][0]["group"], "默认分组")
             }
             assert_eq!(all(&store).len(), usize::from(mode == 2));
-            assert_eq!(sql::revision(&store.conn).unwrap(), 0)
+            assert_eq!(sql::revision(&store.conn, &store.project_id).unwrap(), 0)
         })
     }
 }
@@ -278,7 +278,7 @@ fn migration_roundtrip_backup_restore_and_resync() {
             "trash":[{"id":"deleted","name":"trash"}],"_generation":"migrated","unknown":{"deep":[false,3]}}),
         );
         let mut rows = vec![];
-        spec::import(&mut rows, &mut cfg, "Java", &fixture()).unwrap();
+        spec::import(&mut rows, &mut cfg, "Java", &fixture(), None).unwrap();
         let id = rows[0]["id"].clone();
         cfg["stars"] = json!([id]);
         rows[0]["body"] = json!("manual");
@@ -306,7 +306,7 @@ fn migration_roundtrip_backup_restore_and_resync() {
                 .get("response")
                 .is_none()
         );
-        let backup = sql::backup(&s.conn, dir).unwrap();
+        let backup = sql::backup(&s.conn, &s.project_id, dir).unwrap();
         let snapshot = fs::read(backup.join("workspace-v2.json")).unwrap();
         assert_eq!(serde_json::from_slice::<V>(&snapshot).unwrap(), original);
         assert!(!backup.join("agent.json").exists());
@@ -354,7 +354,7 @@ fn rollback_batch_and_recycle_never_emit_success() {
         s.conn.execute_batch("CREATE TRIGGER fail BEFORE INSERT ON requests WHEN NEW.path='/z' BEGIN SELECT RAISE(ABORT,'simulated write failure');END;").unwrap();
         assert!(s.execute("apply_changes", &p).is_err());
         assert!(s.event.is_null() && all(s).is_empty());
-        assert_eq!(sql::revision(&s.conn).unwrap(), 0);
+        assert_eq!(sql::revision(&s.conn, &s.project_id).unwrap(), 0);
         assert_eq!(s.execute("list_models", &json!({})).unwrap(), json!([]));
         s.conn.execute_batch("DROP TRIGGER fail;CREATE TRIGGER full BEFORE INSERT ON items WHEN NEW.domain='trash' BEGIN SELECT RAISE(ABORT,'simulated full disk');END;").unwrap();
         let r = s
@@ -421,5 +421,218 @@ fn snapshots_are_bounded_and_agent_delete_is_permanent() {
             assert_eq!(list.as_array().unwrap().len(), len);
             assert_eq!(list[0]["name"], name)
         }
+    })
+}
+
+#[test]
+fn shared_database_scopes_identical_keys_and_rolls_back_failed_switches() {
+    isolated(|dir| {
+        let mut app = crate::projects::Projects::load(dir).unwrap();
+        let doc = json!({"module":"Java","document":fixture()});
+        let same = json!({"id":"duplicate","name":"A","method":"POST","url":"/test","group":"onlyA","extra":{"module":"A-only"}});
+        sql::put(&app.store.conn, "default", &same, 0, 0).unwrap();
+        app.execute("push_history", &json!({"name":"A"})).unwrap();
+        app.execute("import_openapi", &doc).unwrap();
+        let first = app
+            .execute("export_openapi", &json!({"module":"Java"}))
+            .unwrap();
+        let plan = app.execute("preview_changes", &doc).unwrap();
+        let a = app.execute("bootstrap", &json!({})).unwrap();
+        let second = app
+            .execute("project_create", &json!({"name":"Second"}))
+            .unwrap();
+        let id = app.store.project_id.clone();
+        assert_eq!(second["rev"], 0);
+        assert_eq!(second["rows"], json!([]));
+        assert!(app.execute("apply_changes", &plan).is_err());
+        assert!(app.store.network("duplicate").is_err());
+        assert!(
+            !app.execute("list_modules", &json!({}))
+                .unwrap()
+                .to_string()
+                .contains("A-only")
+        );
+        assert!(
+            !app.execute("list_folders", &json!({"module":"A-only"}))
+                .unwrap()
+                .to_string()
+                .contains("onlyA")
+        );
+        let mut other = same.clone();
+        other["name"] = json!("B");
+        sql::put(&app.store.conn, &id, &other, 0, 0).unwrap();
+        app.execute(
+            "update_request",
+            &json!({"id":"duplicate","name":"changed B"}),
+        )
+        .unwrap();
+        assert_eq!(
+            app.store.network("duplicate").unwrap().0["name"],
+            "changed B"
+        );
+        let mut doc2 = doc.clone();
+        doc2["document"]["info"]["title"] = json!("Other API");
+        app.execute("import_openapi", &doc2).unwrap();
+        app.execute("recycle", &other).unwrap();
+        assert!(app.store.network("duplicate").is_err());
+        for i in 0..55 {
+            app.execute("push_history", &json!({"name":i})).unwrap();
+        }
+        app.execute("project_open", &json!({"id":"default"}))
+            .unwrap();
+        assert_eq!(app.store.network("duplicate").unwrap().0, same);
+        assert_eq!(
+            app.execute("load_domain", &json!({"key":"history"}))
+                .unwrap(),
+            json!([{"name":"A"}])
+        );
+        assert_eq!(
+            app.execute("load_domain", &json!({"key":"trash"})).unwrap(),
+            json!([])
+        );
+        assert_eq!(
+            app.execute("export_openapi", &json!({"module":"Java"}))
+                .unwrap(),
+            first
+        );
+        let back = app.execute("bootstrap", &json!({})).unwrap();
+        for key in ["rev", "settings", "rows"] {
+            assert_eq!(back[key], a[key]);
+        }
+        assert!(app.execute("apply_changes", &plan).is_err());
+        let session = app.session.clone();
+        app.store
+            .conn
+            .execute(
+                "DELETE FROM settings WHERE project_id=? AND key='modules'",
+                [&id],
+            )
+            .unwrap();
+        for invalid in [id.as_str(), "unknown", "../default"] {
+            assert!(app.execute("project_open", &json!({"id":invalid})).is_err());
+        }
+        assert_eq!(app.session, session);
+        assert_eq!(app.store.project_id, "default");
+        assert_eq!(
+            app.execute("bootstrap", &json!({})).unwrap()["projects"][0]["id"],
+            "default"
+        );
+        assert!(!dir.join("projects.db").exists() && !dir.join("projects").exists());
+    });
+}
+
+// Minimal legacy fixtures include colliding IDs and settings keys on purpose.
+fn old_sqlite_workspace(path: &Path) {
+    let c = Connection::open(path).unwrap();
+    c.execute_batch(r#"
+        PRAGMA user_version=1;
+        CREATE TABLE state(singleton,revision,complete);
+        INSERT INTO state VALUES(1,17,1);
+        CREATE TABLE settings(key,value);
+        INSERT INTO settings VALUES ('modules','["默认模块"]'),('moduleFolders','{}'),('folders','[]'),
+            ('resources','[]'),('envs','[]'),('specs','{}'),('extension','{"ok":true}');
+        CREATE TABLE documents(module,value);
+        CREATE TABLE items(domain,pos,module,name,kind,value);
+        CREATE TABLE requests(id,pos,revision,module,folder,method,path,operation_id,quick,name,url,flags);
+        INSERT INTO requests VALUES('shared',-3,11,'默认模块','A','GET','/test',null,0,'test','/test','{}');
+        CREATE TABLE details(id,value);
+        INSERT INTO details VALUES('shared','{"id":"shared","method":"GET","name":"test","url":"/test","extra":{"custom":true}}');
+    "#).unwrap();
+}
+
+#[test]
+fn single_legacy_database_needs_no_catalog() {
+    isolated(|dir| {
+        old_sqlite_workspace(&dir.join(sql::DB));
+        let s = Store::load(dir).unwrap();
+        assert_eq!(s.project_id, sql::DEFAULT);
+        assert_eq!(sql::revision(&s.conn, sql::DEFAULT).unwrap(), 17);
+        assert!(all(&s)[0]["extra"]["custom"] == true);
+        assert!(!dir.join("projects.db").exists());
+    });
+}
+#[test]
+fn upgrade_refuses_partial_import_and_retries_all_projects() {
+    isolated(|dir| {
+        let root = dir.join(sql::DB);
+        old_sqlite_workspace(&root);
+        let index = Connection::open(dir.join("projects.db")).unwrap();
+        index
+            .execute_batch(
+                "CREATE TABLE projects(id,name,favorite,visit,opened);
+            INSERT INTO projects VALUES('default','Original',1,0,1)",
+            )
+            .unwrap();
+        for n in 1..=12 {
+            index
+                .execute(
+                    "INSERT INTO projects VALUES(?,?,0,?,1)",
+                    rusqlite::params![format!("{n:032x}"), format!("name{n}"), n],
+                )
+                .unwrap();
+        }
+        drop(index);
+        let original = fs::read(&root).unwrap();
+        assert!(Store::load(dir).is_err());
+        assert_eq!(fs::read(&root).unwrap(), original);
+        for n in 1..=12 {
+            let path = dir.join("projects").join(format!("{n:032x}"));
+            fs::create_dir_all(&path).unwrap();
+            fs::copy(&root, path.join(sql::DB)).unwrap();
+        }
+        let last = format!("{:032x}", 12);
+        let path = dir.join("projects").join(&last).join(sql::DB);
+        Connection::open(&path)
+            .unwrap()
+            .execute("DELETE FROM details", [])
+            .unwrap();
+        let error = Store::load(dir).err().unwrap();
+        assert!(error.to_string().contains("请求摘要和详情不匹配"));
+        assert_eq!(fs::read(&root).unwrap(), original);
+        fs::copy(&root, &path).unwrap();
+        let mut app = crate::projects::Projects::load(dir).unwrap();
+        assert_eq!(app.store.project_id, last);
+        let data = app.execute("bootstrap", &V::Null).unwrap();
+        assert_eq!(data["projects"].as_array().unwrap().len(), 13);
+        assert_eq!(data["rows"][0]["pos"], -3);
+        assert_eq!(data["rows"][0]["rev"], 11);
+        assert_eq!(
+            sql::read_domain(&app.store.conn, &last, "extension", None).unwrap(),
+            Some(json!({"ok":true}))
+        );
+        app.execute("delete_request", &json!({"id":"shared"}))
+            .unwrap();
+        assert!(all(&app.store).is_empty());
+        app.execute("project_open", &json!({"id":"default"}))
+            .unwrap();
+        assert_eq!(all(&app.store)[0]["id"], "shared");
+        assert_eq!(sql::revision(&app.store.conn, "default").unwrap(), 17);
+    });
+}
+
+#[test]
+fn folder_import_respects_scope_and_repeated_sync() {
+    with_store(|s| {
+        let mut args = json!({"module":"Java","document":fixture(),"folder":"Demo/API"});
+        for _ in 0..2 {
+            let preview = s.execute("preview_changes", &args).unwrap();
+            s.execute("apply_changes", &preview).unwrap();
+            assert_eq!(all(s).len(), 1);
+            assert_eq!(all(s)[0]["group"], "Demo/API");
+        }
+        let original = all(s);
+        args["folder"] = json!("Demo/API2");
+        assert!(
+            s.execute("preview_changes", &args)
+                .unwrap_err()
+                .to_string()
+                .contains("其他目录")
+        );
+        assert_eq!(all(s), original);
+        assert!(s.execute("export_openapi", &args).is_err());
+        args["folder"] = json!("Demo");
+        let doc = s.execute("export_openapi", &args).unwrap();
+        assert!(doc["paths"]["/users/{id}"]["post"].is_object());
+        assert!(doc["components"]["schemas"]["UserDTO"].is_object());
     })
 }

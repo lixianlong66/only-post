@@ -174,7 +174,7 @@ function projectDialog(p, files) {
   modal(
     p ? '重命名项目' : files ? '导入项目' : '新建项目',
     field('项目名称', 'projectName', name, '例如 RBAC') +
-      (files ? '<p>先创建独立项目，再预览并导入接口。取消导入会保留空项目。</p>' : '') +
+      (files ? '<p>先创建项目，再预览并导入接口。取消导入会保留空项目。</p>' : '') +
       (!p && $('ai').classList.contains('live') ? '<p>切换项目后将关闭 AI 控制。</p>' : '') +
       '<p class="err" id="projectError" role="alert"></p>',
     () => {

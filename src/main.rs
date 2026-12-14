@@ -355,7 +355,7 @@ fn worker(
         }
     };
     if std::env::args().any(|a| a == "--enable-agent") {
-        let _ = api.set_enabled(true, &projects.id);
+        let _ = api.set_enabled(true, &projects.store.project_id);
     }
     for (mut v, s) in rx {
         if s.is_some() {
@@ -407,13 +407,14 @@ fn worker(
         } else {
             let out = if n == "toggle" && s.is_none() {
                 let enabled = api.auth.lock().unwrap().is_some();
-                api.set_enabled(!enabled, &projects.id).map(|_| V::Null)
+                api.set_enabled(!enabled, &projects.store.project_id)
+                    .map(|_| V::Null)
             } else {
                 projects.execute(n, a)
             };
             if out.is_ok() && matches!(n, "project_open" | "project_create") {
                 // Revoke before dequeuing even one command for the new store.
-                let _ = api.set_enabled(false, &projects.id);
+                let _ = api.set_enabled(false, &projects.store.project_id);
             }
             let event = projects.store.event.take();
             respond(&proxy, v, s, out, event);

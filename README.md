@@ -1,15 +1,22 @@
 # Only Post
 
-0.3.0 · Windows x64 本地接口调试客户端。Rust 负责桌面窗口、操作调度、持久化和 Agent HTTP API，WebView2 渲染内嵌界面，系统 curl.exe 执行 HTTP 请求。
+0.4.1 · Windows x64 本地接口调试客户端。Rust 负责桌面窗口、操作调度、持久化和 Agent HTTP API，WebView2 渲染内嵌界面，系统 curl.exe 执行 HTTP 请求。
 
 ## 本地项目
 
 点击编辑器左上角的彩色图标，回到同一窗口的项目首页。可搜索、新建、收藏项目，切换网格或列表，按项目名排序，或查看最近访问的 10 个项目。移到卡片上点铅笔可重命名。点卡片进入项目，按 Esc 可返回当前项目。下次启动直接打开上一次的项目。
 
-- 原有接口、模块和数据全部归入「默认项目」。可以给它改名。项目和模块是两级组织方式，一个项目可以包含多个模块。
+- 从单项目版本升级时，现有数据归入「默认项目」。从 0.3.0 升级时保留各项目及其名称。项目和模块是两级组织方式，一个项目可以包含多个模块。
 - 在首页点「导入项目」或拖入 JSON，先输入新项目名，创建后再核对接口并确认导入。取消导入会保留空项目。向已有项目导入时，先进入项目再拖入文件。
 - 每个项目有独立的接口、环境、目录、用例、模型、常用字段、历史和回收站。正在发送或保存的请求请等待完成后再切换。切换时保留未保存的接口草稿，返回项目时可继续编辑。草稿仅在当前进程内保留，退出前请逐个项目保存。
 - 切换到另一个项目时关闭 AI 控制。确认当前项目后可重新开启。只返回首页时，已开启的 AI 控制仍指向当前项目。
+
+## 目录操作与布局
+
+- 右键接口目录，点「导入 OpenAPI JSON」，拖入文件或粘贴内容。目标模块和目录由右键位置确定。OpenAPI 3.1 新增接口直接放入该目录，保留标签，已匹配的子目录接口原地更新。匹配其他目录的接口时停止导入。模型在模块内共享，请核对同步预览。3.0 和 Swagger 2 按普通请求导入。
+- 右键目录或单个已保存接口，点「导出 OpenAPI JSON」。目录范围包含子目录。可复制 JSON 或下载 openapi.json。导出使用已保存版本，分享前请检查示例和扩展字段。
+- 请求地址左侧显示当前环境的前置 URL。点它管理环境，悬停可看完整值。填写完整 HTTP(S) 地址时划线表示不拼接前缀。
+- 拖动列表右边界调整宽度，或聚焦分割线按左右方向键微调。宽度按项目保存，双击恢复默认。
 
 ## OpenAPI 3.1 与 Agent
 
@@ -26,14 +33,22 @@
 
 直接运行 only-post.exe，SQLite 已内置。需要 Windows x64、WebView2 Runtime 和系统 curl.exe。新旧版本共用 %LOCALAPPDATA%\OnlyPost 目录和单实例锁。升级前请保存草稿，退出所有版本，将数据目录复制到安全位置。请预留旧文件、自动备份、数据库和临时文件所需的空间。数据库、WAL、JSON 和备份均为明文，可能包含凭据与响应内容。
 
-- 数据目录根部的 projects.db 保存项目名、收藏和最近访问记录。默认项目继续使用根部的 only-post.db。其他项目位于 projects\<项目 ID>\only-post.db。项目 ID 可在「项目设置 → 本地数据」查看。重命名项目不会移动文件。已登记项目的数据库缺失时，请先退出并核对备份，不要使用空文件替代。
-- 备份全部项目时，先退出客户端，复制整个 OnlyPost 数据目录，排除 lock、agent.json 等会话文件。恢复所有项目时，先改名保留原目录，再把完整备份还原到原位置。0.2.x 仅能看到根部的默认项目。
-- 第一次启动先检查 only-post.db。无库时优先使用 workspace-v2.json，仅在 v2 不存在时读取 requests.json 和 settings.json。没有旧文件则初始化空工作区。有旧数据时，源文件保持原样，并另存一份到 before-sqlite-随机串 目录。
+### 统一数据库
+
+所有项目共用 %LOCALAPPDATA%\OnlyPost\only-post.db。项目名、收藏和最近访问记录保存在 projects 表。请求、详情、环境、模型、历史、常用字段和修订号等通过 project_id 隔离。相同接口 ID 可在不同项目中共存。新建项目只写入主库，切换项目不更换连接。运行时出现的 -wal 和 -shm 是同一个数据库的日志和共享内存文件。
+
+- **0.3.0 多项目和 0.2.x 单库**。首次启动检测到版本 1 的 SQLite 库时，程序先通过 SQLite 备份接口读取快照，在同目录的临时库里合并数据，核对记录数、主从关联、设置、外键和完整性，再通过 SQLite 恢复接口一次性写回主库。完整旧库快照位于 before-unified-随机串 目录。带 incomplete 的目录和 migration-*.tmp 不可用作完整备份。预留旧库快照、合并临时库和写回事务的空间。
+- 旧 projects.db 和 projects 子目录保留在原处。主库升级到版本 2 后，客户端不再读取或更新这些旧文件。请勿在同一数据目录中交替运行不同版本。旧版项目库缺失、损坏或未登记时，升级会停止并提示检查。请先保存现场，再从完整旧版备份补齐数据后重试。中断后重启会根据主库版本重试或直接使用统一库。
+- **JSON 旧版或全新安装**。第一次启动先检查 only-post.db。无库时优先使用 workspace-v2.json，仅在 v2 不存在时读取 requests.json 和 settings.json。没有旧文件则初始化空工作区。有旧数据时，源文件保持原样，并另存一份到 before-sqlite-随机串 目录。
 - 导入在同目录 migration-随机串.tmp 中完成。程序核对完整记录、配置、外键与数据库完整性后发布正式库。进程中断且未发布时，重新启动会使用新的临时文件重试。旧临时文件和重复备份可能仍留在目录中，确认新库正确后再处理。
 - 正式库存在时不会重新合并 JSON。无法解析、版本不支持、迁移标记不完整或缺主库而残留日志时会提示错误。请先关闭程序，保留故障目录，再检查文件、磁盘空间和权限，或使用独立备份恢复。
-- 运行中使用顶部「••• → 备份完整工作区」可备份当前项目。此操作不包含项目目录信息或其他项目。完成后将弹窗显示的整个 backup-随机串 目录复制到安全位置。目录包含由 SQLite 备份 API 生成并通过完整性检查的 only-post.db，以及同一时点的 workspace-v2.json。backup-incomplete- 开头的目录尚未完成。普通接口导出、OpenAPI 导出均不包含完整工作区。未保存的草稿、会话、锁、预览和数据库内部修订号不随兼容 JSON 导出。
-- **从单项目备份恢复为独立的默认项目**。保存草稿，先执行上面的备份并退出。把现有 OnlyPost 目录整体改名保留，原位置新建空 OnlyPost 目录，只放入完整备份中的 only-post.db，再启动新版核对。数据库使用 WAL，切勿单独复制正在使用的主库，或把旧的 -wal、-shm、-journal 文件混到恢复目录。
-- **退回旧版且保留新改动**。同样先备份并退出，整体改名保留现有目录，原位置新建空 OnlyPost，只放入完整备份中的 workspace-v2.json，启动支持 v2 的旧版进行核对。已用 f5c4630 版实测读取。直接运行旧版只能看到原先保留的 JSON。两版写入互不更新。若再升级，请先退出旧版并留存备份，让新版从只有最新 JSON 的目录重新迁移。
+
+### 备份与恢复
+
+- 在项目编辑器顶部点「••• → 备份全部项目」。弹窗给出的 backup-随机串 目录内，only-post.db 包含**所有项目**和项目目录。workspace-v2.json 只包含**当前项目**同一时点的数据，用于兼容旧版。请把整个备份目录复制到安全位置。backup-incomplete- 开头的目录尚未完成。未保存的草稿、会话、锁和预览不会备份。
+- **恢复全部项目**。退出客户端，整体改名保留现有 OnlyPost 目录，原位置新建空 OnlyPost 目录，仅放入完整备份中的 only-post.db。启动新版核对项目列表和数据。切勿直接复制运行中的主库或混用旧的 -wal、-shm、-journal 文件。
+- **退回升级前的状态**。退出新版，保留现有目录，原位置新建空 OnlyPost，将 before-unified-随机串 下的完整旧库快照按原有目录层次放回，再用相应旧版打开。升级后的改动不会自动合入旧库。
+- **单个项目兼容导出**。在对应项目中备份，退出并留存现有目录后，在新建的空 OnlyPost 目录中只放入 workspace-v2.json，可用支持 v2 的旧版打开，也可由新版重新迁移为默认项目。该文件不包含其他项目、项目目录和数据库内部修订号。
 
 ### 数据加载与限制
 
@@ -87,10 +102,11 @@ cargo clippy --all-targets --target-dir target/core -- -D warnings
 cargo build --release --target-dir target/core
 node smoke.mjs target/core/release/only-post.exe --openapi
 npm install --prefix target/protocol-test ws@8 socket.io@4
-node reference.mjs target/core/release/only-post.exe --protocols --fields --projects
-node sqlite-test.mjs target/core/release/only-post.exe target/baseline/only-post.exe
+node reference.mjs target/core/release/only-post.exe --protocols --fields --directory --projects
+node sqlite-test.mjs target/core/release/only-post.exe target/baseline/only-post.exe target/OnlyPost-0.3.0-Windows-x64/only-post.exe
 node perf.mjs target/baseline/only-post.exe old 20
 node perf.mjs target/core/release/only-post.exe new 20
 node perf.mjs target/baseline/only-post.exe old 20 --writes
 node perf.mjs target/core/release/only-post.exe new 20 --writes
+node perf.mjs target/core/release/only-post.exe new 20 --switch
 ```

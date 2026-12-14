@@ -257,6 +257,7 @@ function syncWorkspace(delta, name, ai, result, id) {
       )
       $('env').classList.toggle('unset', !cfg.env)
       $('env').title = env().base
+      renderBase()
     }
   }
   if (!t?.dirty) {
@@ -602,6 +603,14 @@ function links(id, items, active, fn) {
       'link' + (s === active ? ' active' : ''),
     )
 }
+function renderBase() {
+  const base = (env().base || '').replace(/\/+$/, '')
+  const absolute = /^https?:\/\//i.test(t?.data.url || '')
+  const button = $('baseLink')
+  button.innerHTML = icon('link') + '<span>' + esc(base || '设置前置 URL') + '</span>'
+  button.title = (base || '设置前置 URL') + (absolute ? '（完整地址不使用前置 URL）' : '')
+  button.classList.toggle('unused', absolute)
+}
 function draw() {
   hideFieldPopup()
   tree()
@@ -646,7 +655,7 @@ function draw() {
       draw()
     },
   )
-  $('baseLink').title = env().base || '设置前置 URL'
+  renderBase()
   for (let f of ['name', 'url', 'method']) $(f).value = r[f]
   $('method').style.color = getComputedStyle($('tabs').querySelector('.active .method')).color
   $('star').textContent = cfg.stars.includes(r.id) ? '★' : '☆'
@@ -1162,6 +1171,7 @@ function importData() {
             db.some(
               (v) =>
                 v.method === (r.method || 'GET') &&
+                moduleOf(v) === moduleOf(r) &&
                 v.url === r.url &&
                 v.group === (r.group || '默认分组'),
             )
@@ -1381,13 +1391,13 @@ click('more', (e) =>
     ['导入接口 JSON', importData],
     ['导出接口 JSON', exportData],
     [
-      '备份完整工作区',
+      '备份全部项目',
       () =>
         call('backup_workspace', {}, (res) => {
           if (!res.error)
             modal(
-              '已备份工作区',
-              '<p>包含明文凭据，请妥善保管数据库和兼容 JSON。</p>' +
+              '已备份全部项目',
+              '<p>only-post.db 包含全部项目。兼容文件 workspace-v2.json 只包含当前项目。备份可能包含明文凭据，请妥善保管。</p>' +
                 area('backupPath', res.path, 3),
               null,
               '关闭',
@@ -1459,6 +1469,7 @@ for (let f of ['name', 'url', 'method'])
     edit()
     drawTabs()
     if (f === 'url') {
+      renderBase()
       delete t.Query
       if (t.part === 'Params') panels()
     }
@@ -1511,6 +1522,42 @@ document.onkeydown = (e) => {
     fn()
   }
 }
+const divider = $('sideDivider')
+function setSidebar(width) {
+  const body = document.body
+  const max = Math.max(195, innerWidth - $('rail').offsetWidth - 590)
+  if (Number.isFinite(width))
+    body.style.setProperty('--customSide', Math.max(195, Math.min(max, width)) + 'px')
+  else body.style.removeProperty('--customSide')
+  divider.setAttribute('aria-valuemax', max)
+  divider.setAttribute('aria-valuenow', document.querySelector('aside').offsetWidth)
+}
+function saveSidebar(width) {
+  cfg.sideWidth = width
+  setSidebar(width)
+  persist('sideWidth')
+}
+divider.onpointerdown = (e) => {
+  if (e.button !== 0) return
+  e.preventDefault()
+  divider.setPointerCapture(e.pointerId)
+  const start = e.clientX,
+    width = document.querySelector('aside').offsetWidth
+  divider.onpointermove = (ev) => setSidebar(width + ev.clientX - start)
+}
+divider.onlostpointercapture = () => {
+  divider.onpointermove = null
+  saveSidebar(document.querySelector('aside').offsetWidth)
+}
+divider.ondblclick = () => saveSidebar(null)
+divider.onkeydown = (e) => {
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    e.preventDefault()
+    setSidebar(document.querySelector('aside').offsetWidth + (e.key === 'ArrowLeft' ? -16 : 16))
+    saveSidebar(document.querySelector('aside').offsetWidth)
+  }
+}
+window.addEventListener('resize', () => setSidebar(cfg.sideWidth))
 setupFields()
 setupProjects()
 call('bootstrap', {}, (data) => {
@@ -1526,6 +1573,7 @@ function installWorkspace(data) {
   projectLabel()
   revision = data.rev
   Object.assign(cfg, data.settings)
+  setSidebar(cfg.sideWidth)
   db = data.rows
   for (const row of db) summaries.add(row)
   if (db.length > 500) {

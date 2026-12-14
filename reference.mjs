@@ -95,6 +95,17 @@ async function connect() {
           }
         }
       }
+      run.command = async (method, params) => {
+        const id = ++seq
+        socket.send(JSON.stringify({ id, method, params }))
+        for (;;) {
+          const [msg] = await once(socket, 'message')
+          const v = JSON.parse(msg.data)
+          if (v.id !== id) continue
+          if (v.error) throw Error(v.error.message)
+          return v.result
+        }
+      }
       run.dropFile = async (files, x = 640, y = 375) => {
         for (const type of ['dragEnter', 'dragOver', 'drop']) {
           const id = ++seq
@@ -268,17 +279,25 @@ try {
   assert.ok(await ui("!!document.getElementById('mockRun')"))
   await ui("document.getElementById('mockRun').click()")
   assert.equal(await ui('t.result.status'), '200')
+  const directory = process.argv.includes('--directory')
+  if (directory) await ui('saveSidebar(316)')
   const fields = process.argv.includes('--fields')
   if (fields) await (await import('./field-test.mjs')).verifyFields({ ui, call, dir, server })
   await stop()
   cfg = await start()
   const ui2 = await connect()
+  if (directory) {
+    assert.equal(await ui2("document.querySelector('aside').offsetWidth"), 316)
+    await ui2("divider.dispatchEvent(new MouseEvent('dblclick'))")
+  }
   if (fields) await (await import('./field-test.mjs')).verifyRestart(ui2)
   assert.ok(
     await ui2(
       "cfg.modules.includes('新模块') && cfg.resources.filter(x=>x.module!=='DropModule').length===3 && db.some(r=>r.extra.quick)",
     ),
   )
+  if (process.argv.includes('--directory'))
+    await (await import('./directory-test.mjs')).verifyDirectory(ui2, call, dir)
   if (process.argv.includes('--projects')) {
     const test = await import('./project-test.mjs')
     await test.verifyProjects({ ui: ui2, call, dir, file, cfg })

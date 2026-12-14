@@ -461,10 +461,99 @@ pub fn document(db: &[V], cfg: &V, m: &str) -> io::Result<V> {
     Ok(doc)
 }
 
-pub fn import(db: &mut Vec<V>, cfg: &mut V, m: &str, doc: &V) -> io::Result<V> {
+fn inside(r: &V, folder: &str) -> bool {
+    let group = text(r, "group");
+    group == folder
+        || group
+            .strip_prefix(folder)
+            .is_some_and(|tail| tail.starts_with('/'))
+}
+
+pub fn subset(db: &mut Vec<V>, cfg: &mut V, m: &str, args: &V) -> io::Result<V> {
+    db.retain(|row| match args["id"].as_str() {
+        Some(id) => row["id"] == id,
+        None => args["folder"]
+            .as_str()
+            .is_some_and(|f| inside(row, f) && row["extra"]["quick"] != true),
+    });
+    if db.is_empty() {
+        return Err(err("没有可导出的已保存接口"));
+    }
+    let paths: HashSet<_> = db.iter().map(path).collect();
+    for row in db.iter_mut() {
+        if row["extra"]["quick"] == true {
+            row["extra"]["quick"] = json!(false);
+        }
+    }
+    if let Some(meta) = cfg["specs"].get_mut(m) {
+        if let Some(obj) = meta.as_object_mut() {
+            obj.remove("webhooks");
+        }
+        if let Some(map) = meta["paths"].as_object_mut() {
+            map.retain(|key, item| {
+                if let Some(o) = item.as_object_mut() {
+                    for verb in METHODS.into_iter().chain(["trace"]) {
+                        o.remove(verb);
+                    }
+                }
+                paths.contains(key)
+            });
+        }
+    }
+    let mut doc = document(db, cfg, m)?;
+    // Follow local component references transitively, including cyclic schemas.
+    let mut components = doc["components"].take();
+    let mut pending = BTreeSet::new();
+    refs(&doc, &mut pending);
+    if let Some(schemes) = components.get("securitySchemes") {
+        refs(schemes, &mut pending);
+    }
+    let mut used = HashSet::new();
+    while let Some(reference) = pending.pop_first() {
+        let Some(rest) = reference.strip_prefix("#/components/") else {
+            continue;
+        };
+        let mut parts = rest.split('/');
+        if let (Some(section), Some(key)) = (parts.next(), parts.next()) {
+            let key = key.replace("~1", "/").replace("~0", "~");
+            if used.insert((section.to_owned(), key.clone())) {
+                refs(&components[section][&key], &mut pending);
+            }
+        }
+    }
+    if let Some(groups) = components.as_object_mut() {
+        for (section, map) in groups {
+            if section != "securitySchemes"
+                && !section.starts_with("x-")
+                && let Some(obj) = map.as_object_mut()
+            {
+                obj.retain(|k, _| used.contains(&(section.clone(), k.clone())));
+            }
+        }
+    }
+    doc["components"] = components;
+    Ok(doc)
+}
+
+pub fn import(
+    db: &mut Vec<V>,
+    cfg: &mut V,
+    m: &str,
+    doc: &V,
+    folder: Option<&str>,
+) -> io::Result<V> {
     validate(doc)?;
     ensure_module(cfg, m);
     let mut meta = doc.clone();
+    if folder.is_some()
+        && let Some(prior) = cfg["specs"].get(m)
+    {
+        for (k, v) in entries(prior) {
+            if k != "paths" && k != "components" {
+                meta[k] = v.clone();
+            }
+        }
+    }
     let mut changes = vec![];
     let mut conflicts = vec![];
     let mut seen = HashSet::new();
@@ -552,6 +641,15 @@ pub fn import(db: &mut Vec<V>, cfg: &mut V, m: &str, doc: &V) -> io::Result<V> {
                 return Err(err(format!("存在多个匹配接口 {verb} {p}")));
             }
             let old = matches.first().map(|i| &db[*i]).unwrap_or(&V::Null);
+            if let Some(target) = folder
+                && !old.is_null()
+                && !inside(old, target)
+            {
+                return Err(err(format!(
+                    "{verb} {p} 已匹配其他目录「{}」中的接口，未执行导入",
+                    text(old, "group")
+                )));
+            }
             let mut protected = vec![];
             let mut new = reconcile(
                 old,
@@ -565,6 +663,10 @@ pub fn import(db: &mut Vec<V>, cfg: &mut V, m: &str, doc: &V) -> io::Result<V> {
             {
                 conflicts.push(format!("{verb} {p} 已保留本地编辑的 Operation"));
                 new["extra"]["operation"] = old["extra"]["operation"].clone();
+            }
+            if let Some(target) = folder {
+                new["group"] = old.get("group").cloned().unwrap_or_else(|| json!(target));
+                protected.retain(|k| k != "group");
             }
             new["extra"]["sourceOperation"] = op.clone();
             if !protected.is_empty() {
@@ -594,7 +696,20 @@ pub fn import(db: &mut Vec<V>, cfg: &mut V, m: &str, doc: &V) -> io::Result<V> {
         .map(|r| text(r, "name").to_owned())
         .collect::<Vec<_>>();
     cfg["specs"][m] = meta;
-    refresh(db, cfg, m)?;
+    if let Some(target) = folder {
+        // A partial import must not regenerate unrelated requests.
+        let doc = document(db, cfg, m)?;
+        for r in db
+            .iter_mut()
+            .filter(|r| inside(r, target) && r["extra"]["operation"].is_object())
+        {
+            let group = r["group"].clone();
+            refresh_one(r, &doc, m);
+            r["group"] = group;
+        }
+    } else {
+        refresh(db, cfg, m)?;
+    }
     let merged = document(db, cfg, m)?;
     validate(&merged)?;
     Ok(json!({"module":m,"changes":changes,"warnings":conflicts,"retained":retained}))
@@ -644,12 +759,14 @@ pub fn refresh(db: &mut [V], cfg: &V, m: &str) -> io::Result<()> {
         .iter_mut()
         .filter(|r| module(r) == m && r["extra"]["operation"].is_object())
     {
-        let op = r["extra"]["operation"].clone();
-        let p = path(r);
-        let generated = generate(&doc, m, &p, &text(r, "method").to_lowercase(), &op);
-        *r = reconcile(r, generated, &op, &mut vec![])
+        refresh_one(r, &doc, m)
     }
     Ok(())
+}
+fn refresh_one(r: &mut V, doc: &V, m: &str) {
+    let op = r["extra"]["operation"].clone();
+    let generated = generate(doc, m, &path(r), &text(r, "method").to_lowercase(), &op);
+    *r = reconcile(r, generated, &op, &mut vec![]);
 }
 pub fn validate_model(cfg: &V, m: &str, s: &V, instance: Option<&V>) -> io::Result<V> {
     check_schema(s)?;

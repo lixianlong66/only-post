@@ -136,6 +136,42 @@ for (const count of [1000, 10000]) {
   }
   const now = () => performance.now()
   try {
+    if (process.argv.includes('--switch')) {
+      cfg = await start()
+      const run = await connect()
+      async function waitFor(condition) {
+        for (let i = 0; i < 500; i++) {
+          if (await run(condition)) return
+          await pause(10)
+        }
+        throw Error('switch timeout: ' + condition)
+      }
+      await waitFor('!pending.size')
+      await run(
+        "showProjects();$('newProject').click();$('projectName').value='Empty';$('confirm').click()",
+      )
+      await waitFor("projects[0].name==='Empty' && !db.length && $('projectHome').hidden")
+      const times = { count, toPopulated: [], toEmpty: [] }
+      for (let i = 0; i < samples; i++) {
+        for (const populated of [true, false]) {
+          await run('showProjects()')
+          const t0 = now()
+          await run("document.querySelectorAll('.openProject')[1].click()")
+          await waitFor(
+            populated
+              ? "projects[0].id==='default' && t?.data.id==='r0' && db.length===" +
+                  count +
+                  ' && !pending.size'
+              : "projects[0].name==='Empty' && !t?.data.id && !db.length && !pending.size",
+          )
+          times[populated ? 'toPopulated' : 'toEmpty'].push(+(now() - t0).toFixed(2))
+        }
+      }
+      assert.ok(!existsSync(join(root, 'projects.db')) && !existsSync(join(root, 'projects')))
+      writeFileSync('target/' + label + count + '-switch.json', JSON.stringify(times))
+      console.log('PASS project switching', times)
+      continue
+    }
     if (process.argv.includes('--writes')) {
       cfg = await start()
       await connect()

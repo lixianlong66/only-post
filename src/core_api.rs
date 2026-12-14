@@ -60,71 +60,112 @@ struct Preview {
 }
 pub struct Store {
     pub conn: Connection,
+    pub project_id: String,
     dir: PathBuf,
     preview: Option<Preview>,
     pub event: V,
 }
 impl Store {
     pub fn load(dir: &Path) -> io::Result<Self> {
+        let conn = sql::open(dir)?;
+        let project_id: String = conn
+            .query_row(
+                "SELECT id FROM projects ORDER BY visit DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .io()?;
+        sql::check_project(&conn, &project_id)?;
         Ok(Self {
-            conn: sql::open(dir)?,
+            conn,
+            project_id,
             dir: dir.to_owned(),
             preview: None,
             event: V::Null,
         })
     }
+    pub fn activate(&mut self, project: String) {
+        self.project_id = project;
+        self.preview = None;
+        self.event = V::Null;
+    }
     pub fn network(&self, id: &str) -> io::Result<(V, V)> {
-        let (row, _) = sql::get(&self.conn, id)?;
-        Ok((row, sql::config(&self.conn, &["env", "envs"], None)?))
+        let (row, _) = sql::get(&self.conn, &self.project_id, id)?;
+        Ok((
+            row,
+            sql::config(&self.conn, &self.project_id, &["env", "envs"], None)?,
+        ))
     }
     fn commit(&mut self, revision: i64, changes: Changes) -> io::Result<()> {
+        let project = self.project_id.as_str();
         let tx = self
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .io()?;
-        if sql::revision(&tx)? != revision {
+        if sql::revision(&tx, project)? != revision {
             return Err(err("工作区已变化，请重新加载或预览"));
         }
         let mut patch = json!({});
         let mut updated = Vec::new();
         let rev = revision + 1;
         if let Some(id) = &changes.delete
-            && tx.execute("DELETE FROM requests WHERE id=?", [id]).io()? != 1
+            && tx
+                .execute(
+                    "DELETE FROM requests WHERE project_id=? AND id=?",
+                    [project, id],
+                )
+                .io()?
+                != 1
         {
             return Err(err("接口不存在"));
         }
         if let Some((key, row)) = &changes.snapshot {
             let limit = if *key == "history" { 50 } else { 30 };
-            tx.execute("INSERT INTO items(domain,pos,value) SELECT ?1,COALESCE(MIN(pos),0)-1,?2 FROM items WHERE domain=?1",rusqlite::params![key,row.to_string()]).io()?;
-            tx.execute("DELETE FROM items WHERE domain=?1 AND pos IN (SELECT pos FROM items WHERE domain=?1 ORDER BY pos LIMIT -1 OFFSET ?2)",rusqlite::params![key,limit]).io()?;
-            tx.execute("INSERT OR IGNORE INTO settings VALUES(?,'[]')", [key])
-                .io()?;
+            tx.execute("INSERT INTO items(project_id,domain,pos,value)
+                SELECT ?1,?2,COALESCE(MIN(pos),0)-1,?3 FROM items WHERE project_id=?1 AND domain=?2",
+                rusqlite::params![project,key,row.to_string()]).io()?;
+            tx.execute("DELETE FROM items WHERE project_id=?1 AND domain=?2 AND pos IN
+                (SELECT pos FROM items WHERE project_id=?1 AND domain=?2 ORDER BY pos LIMIT -1 OFFSET ?3)",
+                rusqlite::params![project,key,limit]).io()?;
+            tx.execute(
+                "INSERT OR IGNORE INTO settings VALUES(?,?,'[]')",
+                [project, *key],
+            )
+            .io()?;
         }
         let mut end: i64 = tx
-            .query_row("SELECT COALESCE(MAX(pos),-1) FROM requests", [], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT COALESCE(MAX(pos),-1) FROM requests WHERE project_id=?",
+                [project],
+                |r| r.get(0),
+            )
             .io()?;
         for row in changes.rows {
             let id = text(&row, "id");
             let pos = if changes.front.as_deref() == Some(id) {
-                tx.query_row("SELECT COALESCE(MIN(pos),0)-1 FROM requests", [], |r| {
-                    r.get(0)
-                })
+                tx.query_row(
+                    "SELECT COALESCE(MIN(pos),0)-1 FROM requests WHERE project_id=?",
+                    [project],
+                    |r| r.get(0),
+                )
                 .io()?
             } else {
-                tx.query_row("SELECT pos FROM requests WHERE id=?", [id], |r| r.get(0))
-                    .optional()
-                    .io()?
-                    .unwrap_or_else(|| {
-                        end += 1;
-                        end
-                    })
+                tx.query_row(
+                    "SELECT pos FROM requests WHERE project_id=? AND id=?",
+                    [project, id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .io()?
+                .unwrap_or_else(|| {
+                    end += 1;
+                    end
+                })
             };
-            updated.push(sql::put(&tx, &row, pos, rev)?)
+            updated.push(sql::put(&tx, project, &row, pos, rev)?)
         }
         for (k, v) in changes.settings {
-            sql::write_domain(&tx, &k, &v, changes.scope.as_deref())?;
+            sql::write_domain(&tx, project, &k, &v, changes.scope.as_deref())?;
             if k == "resources" {
                 patch["resources"] = V::Array(
                     v.as_array()
@@ -138,42 +179,49 @@ impl Store {
                 patch[&k] = v
             }
         }
-        tx.execute("UPDATE state SET revision=?", [rev]).io()?;
+        tx.execute(
+            "UPDATE state SET revision=? WHERE project_id=?",
+            rusqlite::params![rev, project],
+        )
+        .io()?;
         tx.commit().io()?;
         self.preview = None;
         self.event = json!({"rev":rev,"rows":updated,"deleted":changes.delete,"snapshot":changes.snapshot.map(|x|x.0),"settings":patch});
         Ok(())
     }
 
+    pub fn bootstrap(c: &Connection, project: &str) -> io::Result<V> {
+        let mut cfg = sql::config(c, project, sql::UI, None)?;
+        cfg["resources"] = sql::resource_index(c, project)?;
+        let mut res = json!({"settings":cfg,"rev":sql::revision(c,project)?});
+        res["rows"] = sql::list(c, project, true)?;
+        Ok(res)
+    }
+
     pub fn execute(&mut self, n: &str, a: &V) -> io::Result<V> {
         self.event = V::Null;
         let c = &self.conn;
+        let project = self.project_id.as_str();
         let id = text(a, "id");
         let m = a["module"].as_str().unwrap_or("默认模块");
         if m.trim().is_empty() {
             return Err(err("模块不能为空"));
         }
         match n {
-            "bootstrap" => {
-                let mut cfg = sql::config(c, sql::UI, None)?;
-                cfg["resources"] = sql::resource_index(c)?;
-                let mut res = json!({"settings":cfg,"rev":sql::revision(c)?});
-                res["rows"] = sql::list(c, true)?;
-                return Ok(res);
-            }
+            "bootstrap" => return Self::bootstrap(c, project),
             "load_domain" => {
                 let key = text(a, "key");
                 if !matches!(key, "connections" | "history" | "trash" | "resources") {
                     return Err(err("未知设置"));
                 }
-                return Ok(sql::read_domain(c, key, Some(m))?.unwrap_or(json!([])));
+                return Ok(sql::read_domain(c, project, key, Some(m))?.unwrap_or(json!([])));
             }
-            "backup_workspace" => return Ok(json!({"path":sql::backup(c,&self.dir)?})),
-            "export_requests" => return Ok(V::Array(sql::rows(c, None)?)),
-            "list_requests" => return sql::list(c, false),
-            "get_request" => return Ok(sql::get(c, id)?.0),
+            "backup_workspace" => return Ok(json!({"path":sql::backup(c,project,&self.dir)?})),
+            "export_requests" => return Ok(V::Array(sql::rows(c, project, None)?)),
+            "list_requests" => return sql::list(c, project, false),
+            "get_request" => return Ok(sql::get(c, project, id)?.0),
             "detail" => {
-                let (row, rev) = sql::get(c, id)?;
+                let (row, rev) = sql::get(c, project, id)?;
                 return Ok(json!({"row":row,"rev":rev}));
             }
             "validate_openapi" => {
@@ -194,7 +242,7 @@ impl Store {
             }
             _ => (),
         }
-        let revision = sql::revision(c)?;
+        let revision = sql::revision(c, project)?;
         let mut changes = Changes::default();
         let mut db = vec![];
         let mut cfg = json!({});
@@ -213,7 +261,8 @@ impl Store {
             }
             "save_settings" => {
                 let patch = a["patch"].as_object().ok_or_else(|| err("缺少设置"))?;
-                if a["_generation"] != sql::read_domain(c, "_generation", None)?.unwrap_or(V::Null)
+                if a["_generation"]
+                    != sql::read_domain(c, project, "_generation", None)?.unwrap_or(V::Null)
                 {
                     return Err(err("设置已被其他操作更新，请重试"));
                 }
@@ -222,7 +271,7 @@ impl Store {
                 if patch.contains_key("resources") {
                     keys.push("specs");
                 }
-                cfg = sql::config(c, &keys, scope)?;
+                cfg = sql::config(c, project, &keys, scope)?;
                 if let Some(items) = patch.get("resources") {
                     let models = |v: &V| {
                         v.as_array()
@@ -233,7 +282,7 @@ impl Store {
                             .collect::<Vec<_>>()
                     };
                     if models(items) != models(&cfg["resources"]) {
-                        db = sql::rows(c, scope)?
+                        db = sql::rows(c, project, scope)?
                     }
                 }
             }
@@ -241,7 +290,7 @@ impl Store {
             | "move_request" | "get_mock" | "save_mock" | "list_cases" | "create_case"
             | "update_case" | "delete_case" => {
                 if n != "create_request" {
-                    let (row, version) = sql::get(c, id)?;
+                    let (row, version) = sql::get(c, project, id)?;
                     if a.get("expectedRev")
                         .is_some_and(|x| x.as_i64() != Some(version))
                     {
@@ -274,8 +323,8 @@ impl Store {
                             || (a.get("url").is_some() && spec::path(a) != spec::path(old))
                     });
                     if has_operation {
-                        cfg = sql::config(c, &["resources", "specs"], scope)?;
-                        let related = sql::rows(c, scope)?;
+                        cfg = sql::config(c, project, &["resources", "specs"], scope)?;
+                        let related = sql::rows(c, project, scope)?;
                         db.extend(related.into_iter().filter(|x| x["id"] != id));
                     }
                 }
@@ -298,6 +347,7 @@ impl Store {
                 scope = Some(text(a, "name"));
                 cfg = sql::config(
                     c,
+                    project,
                     &["modules", "moduleFolders", "resources", "specs"],
                     scope,
                 )?;
@@ -309,7 +359,15 @@ impl Store {
                         .filter_map(V::as_str)
                         .map(str::to_owned),
                 );
-                module_names.extend(c.prepare("SELECT DISTINCT module FROM requests UNION SELECT module FROM items WHERE domain='resources'").io()?.query_map([],|r|r.get::<_,String>(0)).io()?.collect::<rusqlite::Result<Vec<_>>>().io()?);
+                let mut stmt = c
+                    .prepare(
+                        "SELECT module FROM requests WHERE project_id=?1
+                     UNION SELECT module FROM items WHERE project_id=?1 AND domain='resources'",
+                    )
+                    .io()?;
+                for name in stmt.query_map([project], |r| r.get::<_, String>(0)).io()? {
+                    module_names.insert(name.io()?);
+                }
                 if n == "list_modules" {
                     return Ok(json!(module_names));
                 }
@@ -321,18 +379,20 @@ impl Store {
                     return Err(err("名称已存在或无效"));
                 }
                 if n != "create_module" {
-                    db = sql::rows(c, scope)?
+                    db = sql::rows(c, project, scope)?
                 }
             }
             "list_folders" | "create_folder" | "delete_folder" | "move_folder" => {
-                cfg = sql::config(c, &["modules", "folders", "moduleFolders"], None)?;
+                cfg = sql::config(c, project, &["modules", "folders", "moduleFolders"], None)?;
                 if n == "move_folder" {
-                    db = sql::rows(c, scope)?
+                    db = sql::rows(c, project, scope)?
                 } else {
                     db = c
-                        .prepare("SELECT DISTINCT folder FROM requests WHERE module=?")
+                        .prepare(
+                            "SELECT DISTINCT folder FROM requests WHERE project_id=? AND module=?",
+                        )
                         .io()?
-                        .query_map([m], |r| {
+                        .query_map([project, m], |r| {
                             Ok(json!({"group":r.get::<_,Option<String>>(0)?,"extra":{"module":m}}))
                         })
                         .io()?
@@ -342,10 +402,10 @@ impl Store {
             }
             "list_environments" | "save_environment" | "select_environment" | "set_variable"
             | "delete_environment" => {
-                cfg = sql::config(c, &["env", "envs"], None)?;
+                cfg = sql::config(c, project, &["env", "envs"], None)?;
             }
             _ => {
-                cfg = sql::config(c, &["resources", "specs", "modules"], scope)?;
+                cfg = sql::config(c, project, &["resources", "specs", "modules"], scope)?;
                 if matches!(
                     n,
                     "preview_changes"
@@ -357,7 +417,7 @@ impl Store {
                         | "update_model"
                         | "delete_model"
                 ) {
-                    db = sql::rows(c, scope)?;
+                    db = sql::rows(c, project, scope)?;
                 }
             }
         }
@@ -365,7 +425,11 @@ impl Store {
             return execute_tool(&mut db, &mut cfg, n, a, m);
         }
         if n == "export_openapi" {
-            let doc = spec::document(&db, &cfg, m)?;
+            let doc = if a.get("folder").is_some() || a.get("id").is_some() {
+                spec::subset(&mut db, &mut cfg, m, a)?
+            } else {
+                spec::document(&db, &cfg, m)?
+            };
             spec::validate(&doc)?;
             return Ok(doc);
         }
@@ -398,7 +462,8 @@ impl Store {
                 json!({"ok":true})
             }
             "preview_changes" | "sync_openapi" | "import_openapi" => {
-                let report = spec::import(&mut db, &mut cfg, m, &a["document"])?;
+                let report =
+                    spec::import(&mut db, &mut cfg, m, &a["document"], a["folder"].as_str())?;
                 if n == "import_openapi"
                     && (before["specs"].get(m).is_some()
                         || report["changes"]
@@ -474,7 +539,8 @@ fn validate_patch(patch: &serde_json::Map<String, V>) -> io::Result<()> {
     for key in patch.keys() {
         if !matches!(
             key.as_str(),
-            "debug"
+            "sideWidth"
+                | "debug"
                 | "check"
                 | "proxy"
                 | "env"

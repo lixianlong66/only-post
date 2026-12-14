@@ -284,11 +284,14 @@ function normalizeImportedRequests(source) {
   return rows
 }
 
-function importCenter() {
+function importCenter(target) {
+  const module = target?.module,
+    folder = target?.folder
+  const destination = module ? [module, folder].filter(Boolean).join(' / ') : ''
   modal(
-    '导入接口',
+    destination ? '导入接口 · ' + destination : '导入接口',
     '<div class="protocol"><section><input hidden type="file" id="apiFile" accept=".json,application/json"><button type="button" id="pickImport" class="box">选择文件</button><span class="space"></span><button type="button" id="toCurl" class="box">导入 cURL</button></section><p>OpenAPI 3.1 JSON 可同步模型、引用和接口。OpenAPI 3.0、Swagger 2、Postman 和 Only Post JSON 按普通请求导入。</p><div class="pair"><label>目标模块</label><input id="specModule" value="' +
-      esc(currentModule()) +
+      esc(module || currentModule()) +
       '" list="specModules"><datalist id="specModules">' +
       options(moduleNames()) +
       '</datalist></div><p class="err" id="specError"></p>' +
@@ -297,17 +300,27 @@ function importCenter() {
     () => {
       const source = JSON.parse(val('apiInput').replace(/^\uFEFF/, ''))
       if (String(source.openapi).startsWith('3.1.')) {
-        previewOpenapi(source, val('specModule').trim() || currentModule())
+        previewOpenapi(source, module || val('specModule').trim() || currentModule(), folder)
         return false
       }
       const rows = normalizeImportedRequests(source)
+      if (module)
+        for (const r of rows) {
+          if (folder) r.group = folder
+          r.extra = { ...r.extra, module, quick: false }
+        }
       importData()
       $('backup').value = JSON.stringify(rows, null, 2)
-      $('heading').textContent = '确认导入 · ' + rows.length + ' 个接口'
+      $('heading').textContent =
+        '确认导入 · ' + rows.length + ' 个接口' + (destination ? ' → ' + destination : '')
       return false
     },
     '预览并检查',
   )
+  if (module) {
+    $('specModule').readOnly = true
+    $('toCurl').hidden = true
+  }
   const input = $('apiInput')
   input.placeholder = '拖入 JSON 文件，或在这里粘贴 JSON'
   $('pickImport').onclick = () => $('apiFile').click()

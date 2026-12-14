@@ -57,7 +57,9 @@ export async function verifyProjects({ ui, call, dir, file, cfg }) {
     ),
   )
   const id = await ui('projects[0].id')
-  assert.ok(existsSync(join(dir, 'OnlyPost', 'projects', id, 'only-post.db')))
+  assert.ok(existsSync(join(dir, 'OnlyPost', 'only-post.db')))
+  assert.equal(existsSync(join(dir, 'OnlyPost', 'projects.db')), false)
+  assert.equal(existsSync(join(dir, 'OnlyPost', 'projects')), false)
   await ui("$('ai').click()")
   await wait(ui, "$('ai').classList.contains('live')")
   const session = JSON.parse(readFileSync(file))
