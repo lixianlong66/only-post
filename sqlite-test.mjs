@@ -91,10 +91,11 @@ async function stop() {
   }
 }
 let cfg
+let targetProject = "default"
 async function call(name, args = {}, expected = 200) {
   const r = await fetch(cfg.baseUrl + '/v1/tools' + (name ? '/' + name : ''), {
     headers: { Authorization: 'Bearer ' + cfg.token, 'Content-Type': 'application/json' },
-    ...(name ? { method: 'POST', body: JSON.stringify(args) } : {}),
+    ...(name ? { method: 'POST', body: JSON.stringify(cfg.projectId ? args : { projectId: targetProject, ...args }) } : {}),
   })
   const data = await r.json()
   assert.equal(r.status, expected, JSON.stringify(data))
@@ -147,7 +148,8 @@ async function verifyUnified(oldProjects, current, initial) {
   await start(true)
   assert.ok(readdirSync(root).some((n) => n.startsWith('migration-')))
   cfg = await start()
-  assert.equal(cfg.projectId, second)
+  assert.equal(cfg.projectId, undefined)
+  targetProject = second
   assert.equal((await call('get_request', r)).name, 'B only')
   await call('get_request', { id: 'x99' }, 404)
   const ui = await connect()
@@ -192,13 +194,14 @@ async function verifyUnified(oldProjects, current, initial) {
   fresh()
   copyFileSync(snapshot, join(root, 'only-post.db'))
   cfg = await start()
-  assert.equal(cfg.projectId, second)
+  assert.equal(cfg.projectId, undefined)
+  targetProject = second
   assert.equal((await call('get_request', r)).name, 'after merge')
   const restoreUI = await connect()
   await until(restoreUI, "t?.data.name==='after merge' && !pending.size")
   await restoreUI("showProjects();document.querySelectorAll('.openProject')[1].click()")
   await until(restoreUI, "projects[0].id==='default' && db.length===10000 && t?.data.id==='x99'")
-  await restoreUI("$('ai').click()")
+  targetProject = 'default'
   await until(restoreUI, "$('ai').classList.contains('live')")
   cfg = JSON.parse(readFileSync(file))
   assert.deepEqual(await call('list_requests'), oldList)
@@ -263,6 +266,10 @@ try {
   await ui("openRow(byId('x801'));openRow(byId('x802'))")
   await until(ui, 't.data.id==="x802"')
   assert.equal(await ui('t.data.body'), 'body802')
+  await ui("$('locateApi').click()")
+  assert.ok(
+    await ui("document.querySelector('#list .endpoint.active')?.textContent.includes('Sample802')"),
+  )
   await ui("t.data.body='unsaved';edit();window.confirm=()=>false")
   await call('update_request', { id: 'x802', name: 'new name' })
   await until(ui, 'byId("x802").name==="new name"')

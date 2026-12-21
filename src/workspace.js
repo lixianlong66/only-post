@@ -122,6 +122,104 @@ function dropZone(el, module, group, quick = false) {
   }
 }
 const visibleCounts = new Map()
+let selectedNode = null,
+  locateTarget = null
+
+function updateTreeTools() {
+  const current = byId(t?.data.id)
+  $('locateApi').disabled = !current
+  $('expandNode').disabled = $('collapseNode').disabled = !(selectedNode || current)
+}
+function markNode(el, kind, module = '', group = '') {
+  const node = { kind, module, group }
+  if (selectedNode?.kind === kind && selectedNode.module === module && selectedNode.group === group)
+    el.classList.add('treeSelected')
+  function choose() {
+    selectedNode = node
+    updateTreeTools()
+    $('list').querySelector('.treeSelected')?.classList.remove('treeSelected')
+    el.classList.add('treeSelected')
+  }
+  el.addEventListener('click', choose, true)
+  el.addEventListener('contextmenu', choose, true)
+}
+
+function folderKeys(module, group) {
+  const parts = (group === '默认分组' ? '' : group || '').split('/').filter(Boolean)
+  return parts.map((_, i) => JSON.stringify([module, parts.slice(0, i + 1).join('/')]))
+}
+
+function locateApi() {
+  const r = byId(t?.data.id)
+  if (!r) return
+  const m = moduleOf(r)
+  if (r.extra?.quick) casesOpen.add('quick')
+  else {
+    for (const key of ['module:' + m, 'api:' + m, ...folderKeys(m, r.group)]) fold.delete(key)
+  }
+  filter = ''
+  $('filter').classList.remove('selected')
+  locateTarget = r.id
+  try {
+    switchSide('接口管理')
+  } finally {
+    locateTarget = null
+  }
+  const el = $('list').querySelector('.endpoint.active')
+  if (el) {
+    el.scrollIntoView({ block: 'center', inline: 'nearest' })
+    el.animate([{ backgroundColor: '#dfd3ff' }, { backgroundColor: '#f2f3f7' }], 650)
+  }
+}
+
+function setNodeOpen(open) {
+  const r = byId(t?.data.id)
+  const node = selectedNode || (r && { kind: 'request', group: r.id })
+  if (!node) return
+  const change = (set, key, add) => (add ? set.add(key) : set.delete(key))
+  let { kind, module: m, group } = node
+  if (kind === 'request') {
+    const item = byId(group)
+    if (!item) return
+    m = moduleOf(item)
+    group = item.group
+    if (item.extra?.cases?.length) {
+      change(casesOpen, item.id, open)
+      if (open) {
+        if (item.extra.quick) casesOpen.add('quick')
+        else
+          for (const key of ['module:' + m, 'api:' + m, ...folderKeys(m, group)]) fold.delete(key)
+      }
+      tree()
+      return
+    }
+    kind = item.extra?.quick ? 'quick' : folderKeys(m, group).length ? 'folder' : 'api'
+  }
+  // Search forces branches open. Restore the ordinary tree before folding.
+  if (!open) $('search').value = ''
+  if (kind === 'quick') change(casesOpen, 'quick', open)
+  else if (kind === '数据模型' || kind === '组件库')
+    change(casesOpen, JSON.stringify([kind, m]), open)
+  else {
+    if (kind === 'module') change(fold, 'module:' + m, !open)
+    if (kind !== 'folder') change(fold, 'api:' + m, !open)
+    if (open) {
+      fold.delete('module:' + m)
+      fold.delete('api:' + m)
+      for (const key of folderKeys(m, group)) fold.delete(key)
+    }
+    const start = kind === 'folder' ? folderKeys(m, group).length - 1 : 0
+    const paths = new Set(foldersOf(m))
+    for (const row of db) if (moduleOf(row) === m && !row.extra?.quick) paths.add(row.group)
+    for (const path of paths) {
+      if (kind === 'folder' && path !== group && !path?.startsWith(group + '/')) continue
+      const keys = folderKeys(m, path)
+      for (const key of keys.slice(start)) change(fold, key, !open)
+    }
+  }
+  tree()
+  $('list').querySelector('.treeSelected')?.scrollIntoView({ block: 'nearest' })
+}
 function drawDirectory(rows, row, match, q) {
   const toggle = (set, key) => {
     if (set.has(key)) set.delete(key)
@@ -131,7 +229,14 @@ function drawDirectory(rows, row, match, q) {
   const arrow = (open) => '<small class="arrow">' + (open ? '▾' : '▸') + '</small>'
   const filtered = q || filter || side !== '接口管理'
   function leaves(items, depth, key) {
-    const count = visibleCounts.get(key) || 100
+    let count = visibleCounts.get(key) || 100
+    if (locateTarget) {
+      const index = items.findIndex((x) => x.id === locateTarget)
+      if (index >= count) {
+        count = Math.ceil((index + 1) / 100) * 100
+        visibleCounts.set(key, count)
+      }
+    }
     items.slice(0, count).forEach((r) => leaf(r, depth))
     if (items.length > count)
       row('显示更多（剩余 ' + (items.length - count) + '）', depth, () => {
@@ -165,6 +270,7 @@ function drawDirectory(rows, row, match, q) {
       r.id === t?.data.id,
     )
     el.classList.add('endpoint')
+    markNode(el, 'request', '', r.id)
     el.style.paddingLeft = 37 + Math.max(0, depth - 2) * 15 + 'px'
     el.title = r.method + ' ' + r.url
     el.draggable = true
@@ -239,6 +345,7 @@ function drawDirectory(rows, row, match, q) {
       ],
     )
     head.classList.add('moduleRow')
+    markNode(head, 'module', m)
     dropZone(head, m, '默认分组')
     if (!expanded) continue
     let api = row(icon('api') + '接口' + arrow(!fold.has(ak) || q), 1, () => toggle(fold, ak), [
@@ -248,6 +355,7 @@ function drawDirectory(rows, row, match, q) {
       ['导出 OpenAPI JSON', () => exportSpec(m)],
     ])
     api.classList.add('sectionRow')
+    markNode(api, 'api', m)
     dropZone(api, m, '默认分组')
     if (!fold.has(ak) || q) {
       const folders = new Set()
@@ -286,6 +394,7 @@ function drawDirectory(rows, row, match, q) {
               ],
             ],
           )
+          markNode(folder, 'folder', m, g)
           dropZone(folder, m, g)
           if (open) {
             branch(g, depth + 1)
@@ -323,6 +432,7 @@ function drawDirectory(rows, row, match, q) {
       ])
       el.classList.add('sectionRow')
       el.dataset.kind = kind
+      markNode(el, kind, m)
       if (expanded) {
         for (const item of local.filter((x) => x.kind === kind))
           row(
@@ -346,6 +456,7 @@ function drawDirectory(rows, row, match, q) {
       ['新建快捷请求', quickRequest],
     ])
     el.classList.add('moduleRow')
+    markNode(el, 'quick')
     dropZone(el, '默认模块', '默认分组', true)
     if (open) {
       leaves(quick, 1, 'quick')
@@ -411,7 +522,7 @@ const agentPrompt = String.raw`请作为我的 Java 接口维护助手，把本�
 $c = Get-Content -Raw -LiteralPath "$env:LOCALAPPDATA\OnlyPost\agent.json" | ConvertFrom-Json
 确认 baseUrl 严格匹配 ^http://127\.0\.0\.1:[0-9]+$，禁止重定向。仅向该地址发送 Authorization: Bearer <token>，值取自 $c.token。不要打印会话内容、令牌、Cookie 或其他凭据，不要把控制令牌放进业务请求。会话不存在或失效时提醒我开启 AI 控制并重读文件。
 
-2. GET {baseUrl}/v1/tools 读取工具定义。按 inputSchema 向 POST {baseUrl}/v1/tools/{name} 提交 UTF-8 JSON 参数对象，直接传参数，不包 arguments。检查 ok、result 和 error。先用 list_requests 查询，参数为 {}。按模块、目录、HTTP 方法及路径匹配，匹配不唯一时先确认。
+2. GET {baseUrl}/v1/tools 读取工具定义。按 inputSchema 向 POST {baseUrl}/v1/tools/{name} 提交 UTF-8 JSON 参数对象，直接传参数，不包 arguments。检查 ok、result 和 error。先用 list_requests 查询，参数为 {"projectId":"目标项目 ID"}。按模块、目录、HTTP 方法及路径匹配，匹配不唯一时先确认。
 
 3. 根据 Spring Controller 的类和方法映射、DTO 及校验注解，补齐接口名称、路径、Query、请求头、请求体示例和说明。沿用项目分组和环境配置。group 表示目录，extra.module 表示模块，extra.path 存路径参数示例。headers 是每行 Key: Value 的字符串，body 是原始文本。JSON 请求设置 Content-Type: application/json 和 extra.bodyType 为 JSON。示例使用虚构数据。
 
@@ -442,7 +553,7 @@ function aiSettings() {
   function refresh(error) {
     const live = $('ai').classList.contains('live')
     $('agentStatus').textContent =
-      error || (live ? 'AI 控制已开启 · 等待助手调用' : 'AI 控制已关闭 · 可先复制提示词')
+      error || (live ? 'AI 控制已开启 · 全局授权，切换项目后继续生效' : 'AI 控制已关闭 · 可先复制提示词')
     $('agentStatus').className = error ? 'err' : live ? 'live' : ''
     $('confirm').disabled = false
     $('confirm').textContent = live ? '关闭 AI 控制' : '开启 AI 控制'
@@ -453,7 +564,7 @@ function aiSettings() {
   input.value =
     '目标项目 ID 为 ' +
     projects[0].id +
-    '。请先核对会话中的 projectId，若不一致请停止操作。\n' +
+    '。每次 POST 都在 JSON 顶层传入上述 projectId。\n' +
     agentPrompt
   click('copyAgentPrompt', async () => {
     try {
@@ -642,6 +753,16 @@ function runSuite() {
   )
 }
 function bindWorkspace() {
+  paths.locate =
+    'M12 2v5m0 10v5M2 12h5m10 0h5M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M13 12a1 1 0 1 1-2 0 1 1 0 1 1 2 0'
+  paths.expand = 'M6 9l6-6 6 6M6 15l6 6 6-6'
+  paths.contract = 'M6 3l6 6 6-6M6 21l6-6 6 6'
+  $('locateApi').innerHTML = icon('locate')
+  $('expandNode').innerHTML = icon('expand')
+  $('collapseNode').innerHTML = icon('contract')
+  click('locateApi', locateApi)
+  click('expandNode', () => setNodeOpen(true))
+  click('collapseNode', () => setNodeOpen(false))
   Object.assign(paths, {
     module: 'M5 8V6a3 3 0 0 1 3-3h8a3 3 0 0 1 3 3v2M3 8h18l1 4-2 7q0 2-3 2H7q-3 0-3-2l-2-7zM4 6h16',
     api: 'M3 8Q3 2 12 2t9 6M2 10h20v4q0 8-10 8T2 14zM8 12v5m8-5v5M6 14h4m4 1h4',

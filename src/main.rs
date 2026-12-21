@@ -320,7 +320,8 @@ fn respond(proxy: &Proxy, v: V, s: Option<Request>, out: io::Result<V>, event: V
     let n = core_api::text(&v, "name");
     let mut result = out.unwrap_or_else(|e| json!({"error":e.to_string()}));
     if let Some(request) = s {
-        if event.is_null() && !matches!(n, "send_request" | "run_case") {
+        if v["session"].is_null() || (event.is_null() && !matches!(n, "send_request" | "run_case"))
+        {
             thread::spawn(move || agent::finish(request, result));
             return;
         }
@@ -354,12 +355,16 @@ fn worker(
             return;
         }
     };
-    if std::env::args().any(|a| a == "--enable-agent") {
-        let _ = api.set_enabled(true, &projects.store.project_id);
+    if !std::env::args_os().any(|a| a == "--disable-agent") {
+        let _ = api.set_enabled(true);
     }
     for (mut v, s) in rx {
         if s.is_some() {
-            v["session"] = json!(projects.session);
+            v["session"] = if v["arguments"]["projectId"] == projects.store.project_id {
+                json!(projects.session)
+            } else {
+                V::Null
+            };
         } else if v["session"] != projects.session && v["name"] != "bootstrap" {
             respond(
                 &proxy,
@@ -370,6 +375,15 @@ fn worker(
             );
             continue;
         }
+        let target = if s.is_some() {
+            v["arguments"]
+                .as_object_mut()
+                .unwrap()
+                .remove("projectId")
+                .unwrap()
+        } else {
+            V::Null
+        };
         let n = core_api::text(&v, "name");
         let a = &v["arguments"];
         if let Some(req) = s.as_ref() {
@@ -389,7 +403,9 @@ fn worker(
             let snapshot = if s.is_none() && case.is_none() {
                 Ok((a.clone(), V::Null))
             } else {
-                projects.store.network(core_api::text(a, "id"))
+                projects.store.for_project(target.as_str(), |store| {
+                    store.network(core_api::text(a, "id"))
+                })
             };
             let tx = proxy.clone();
             thread::spawn(move || {
@@ -407,20 +423,21 @@ fn worker(
         } else {
             let out = if n == "toggle" && s.is_none() {
                 let enabled = api.auth.lock().unwrap().is_some();
-                api.set_enabled(!enabled, &projects.store.project_id)
-                    .map(|_| V::Null)
+                api.set_enabled(!enabled).map(|_| V::Null)
             } else {
-                projects.execute(n, a)
+                if s.is_some() {
+                    projects
+                        .store
+                        .for_project(target.as_str(), |store| store.execute(n, a))
+                } else {
+                    projects.execute(n, a)
+                }
             };
-            if out.is_ok() && matches!(n, "project_open" | "project_create") {
-                // Revoke before dequeuing even one command for the new store.
-                let _ = api.set_enabled(false, &projects.store.project_id);
-            }
             let event = projects.store.event.take();
             respond(&proxy, v, s, out, event);
         }
     }
-    let _ = api.set_enabled(false, "");
+    let _ = api.set_enabled(false);
 }
 fn main() {
     let dir = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join("OnlyPost");
@@ -475,7 +492,7 @@ fn main() {
 
     let (tx, rx) = std::sync::mpsc::channel();
     let auth = api.auth.clone();
-    let _ = api.set_enabled(false, "");
+    let _ = api.set_enabled(false);
     let mut worker = Some((tx, thread::spawn(move || worker(dir, proxy, rx, api))));
     let mut startup_error = None;
     fn show_error(web: &wry::WebView, error: &str) {

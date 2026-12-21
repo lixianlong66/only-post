@@ -38,7 +38,8 @@ fn catalog() -> V {
     .into_iter()
     .chain(crate::core_api::TOOLS.iter().copied())
     {
-        let mut props = json!({});
+        let mut props =
+            json!({"projectId":{"type":"string","description":"从项目卡片复制的目标项目 ID"}});
         for f in fields.split_whitespace() {
             props[f] = match f {
                 "data" | "document" | "schema" | "vars" => json!({"type":"object"}),
@@ -51,7 +52,7 @@ fn catalog() -> V {
             props["method"]["enum"] =
                 json!(["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD"]);
         }
-        tools.push(json!({"name":name,"description":desc,"path":format!("/v1/tools/{name}"),"method":"POST","inputSchema":{"type":"object","properties":props,"required":required.split_whitespace().collect::<Vec<_>>(),"additionalProperties":false}}));
+        tools.push(json!({"name":name,"description":desc,"path":format!("/v1/tools/{name}"),"method":"POST","inputSchema":{"type":"object","properties":props,"required":std::iter::once("projectId").chain(required.split_whitespace()).collect::<Vec<_>>(),"additionalProperties":false}}));
     }
     json!({"tools":tools})
 }
@@ -140,13 +141,13 @@ impl Api {
         });
         Self { file, url, auth }
     }
-    pub fn set_enabled(&self, enabled: bool, project: &str) -> io::Result<()> {
+    pub fn set_enabled(&self, enabled: bool) -> io::Result<()> {
         let mut auth = self.auth.lock().unwrap();
         if enabled {
             let key = token();
             fs::write(
                 &self.file,
-                serde_json::to_vec(&json!({"baseUrl":self.url,"token":key,"projectId":project}))?,
+                serde_json::to_vec(&json!({"baseUrl":self.url,"token":key}))?,
             )?;
             *auth = Some(format!("Bearer {key}"));
         } else {

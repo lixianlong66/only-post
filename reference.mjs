@@ -36,7 +36,7 @@ await once(server, 'listening')
 const exe = resolve(process.argv[2] || 'target/debug/only-post.exe')
 let app
 async function start() {
-  app = spawn(exe, ['--enable-agent'], {
+  app = spawn(exe, [], {
     cwd: dir,
     windowsHide: true,
     env: {
@@ -153,7 +153,7 @@ let cfg
 async function call(name, args = {}, expected = 200) {
   const r = await fetch(cfg.baseUrl + '/v1/tools' + (name ? '/' + name : ''), {
     headers: { Authorization: 'Bearer ' + cfg.token, 'Content-Type': 'application/json' },
-    ...(name ? { method: 'POST', body: JSON.stringify(args) } : {}),
+    ...(name ? { method: 'POST', body: JSON.stringify({ projectId: 'default', ...args }) } : {}),
   })
   const data = await r.json()
   assert.equal(r.status, expected, JSON.stringify(data))

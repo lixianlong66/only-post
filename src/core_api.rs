@@ -63,6 +63,7 @@ pub struct Store {
     pub project_id: String,
     dir: PathBuf,
     preview: Option<Preview>,
+    pending_previews: std::collections::HashMap<String, Preview>,
     pub event: V,
 }
 impl Store {
@@ -81,13 +82,40 @@ impl Store {
             project_id,
             dir: dir.to_owned(),
             preview: None,
+            pending_previews: Default::default(),
             event: V::Null,
         })
     }
     pub fn activate(&mut self, project: String) {
-        self.project_id = project;
         self.preview = None;
+        self.project_id = project;
         self.event = V::Null;
+    }
+    // The worker serializes store access. Restore the editor context before
+    // dispatching any response, including errors. Never update visit history.
+    pub fn for_project<T>(
+        &mut self,
+        target: Option<&str>,
+        run: impl FnOnce(&mut Self) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let Some(id) = target else { return run(self) };
+        let background = id != self.project_id;
+        if background {
+            sql::revision(&self.conn, id).map_err(|_| err("目标项目不存在或不可用"))?;
+        }
+        let editor = std::mem::replace(&mut self.project_id, id.to_owned());
+        let editor_preview = self.preview.take();
+        self.preview = self.pending_previews.remove(id);
+        let result = run(self);
+        if let Some(plan) = self.preview.take() {
+            self.pending_previews.insert(id.to_owned(), plan);
+        }
+        self.preview = editor_preview;
+        self.project_id = editor;
+        if background {
+            self.event = V::Null;
+        }
+        result
     }
     pub fn network(&self, id: &str) -> io::Result<(V, V)> {
         let (row, _) = sql::get(&self.conn, &self.project_id, id)?;

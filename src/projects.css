@@ -217,6 +217,7 @@
   color: #a26019;
   font-size: 12px;
 }
+.projectCopy,
 .projectStar,
 .projectRename {
   position: absolute;
@@ -229,6 +230,9 @@
 .projectStar[aria-pressed='true'] svg {
   fill: #ffbf42;
   color: #e9a62b;
+}
+.projectCopy {
+  right: 76px;
 }
 .projectRename {
   right: 43px;
@@ -246,7 +250,7 @@
   height: 64px;
   flex-direction: row;
   align-items: center;
-  padding: 0 88px 0 14px;
+  padding: 0 120px 0 14px;
   border-radius: 9px;
 }
 .rows .projectIcon svg {
@@ -257,6 +261,7 @@
   width: auto;
   margin: 0 0 0 auto;
 }
+.rows .projectCopy,
 .rows .projectStar,
 .rows .projectRename {
   top: 17px;

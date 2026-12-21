@@ -12,7 +12,9 @@ export async function verifyDirectory(ui, call, dir) {
       expr +
         ' ' +
         JSON.stringify(
-          await ui("[$('heading').textContent,$('specError')?.textContent,$('note').textContent]"),
+          await ui(
+            "[cfg.sideWidth,pending.size,$('heading').textContent,$('specError')?.textContent,$('note').textContent]",
+          ),
         ),
     )
   }
@@ -24,6 +26,7 @@ export async function verifyDirectory(ui, call, dir) {
       "$('baseLink').textContent===env().base && $('baseLink').offsetWidth>70 && resolve(t.data).url===env().base+'/demo'",
     ),
   )
+  await pause(180)
   const [x, y, w] = await ui(
     "(()=>{let r=divider.getBoundingClientRect();return [r.x+4,r.y+100,document.querySelector('aside').offsetWidth]})()",
   )
@@ -107,6 +110,41 @@ export async function verifyDirectory(ui, call, dir) {
   const downloaded = join(dir, 'openapi.json')
   for (let i = 0; i < 100 && !existsSync(downloaded); i++) await pause(50)
   assert.deepEqual(JSON.parse(readFileSync(downloaded)), single)
+  await ui(
+    "$('cancel').click();window.findTreeRow=name=>[...$('list').querySelectorAll('.row')].find(r=>[...r.querySelectorAll('span')].some(s=>s.textContent===name));findTreeRow('ScopedPost').click()",
+  )
+  await wait("t?.data.name==='ScopedPost' && !pending.size")
+  await ui("findTreeRow('Child').click();findTreeRow('Target').click();$('collapseNode').click()")
+  assert.ok(
+    await ui("!findTreeRow('/nested') && !findTreeRow('ScopedPost') && !!findTreeRow('/sibling')"),
+  )
+  await ui("$('expandNode').click()")
+  assert.ok(await ui("!!findTreeRow('/nested') && !!findTreeRow('ScopedPost')"))
+  await ui(
+    "$('collapseNode').click();$('search').value='other';$('search').dispatchEvent(new Event('input'));$('locateApi').click()",
+  )
+  assert.ok(await ui("!val('search') && findTreeRow('ScopedPost').classList.contains('active')"))
+  await ui("$('expandNode').click()")
+  assert.ok(
+    await ui("findTreeRow('ScopedPost').nextElementSibling.textContent.includes('默认用例')"),
+  )
+  await ui("$('collapseNode').click()")
+  assert.ok(
+    await ui("!findTreeRow('ScopedPost').nextElementSibling.textContent.includes('默认用例')"),
+  )
+  for (const width of [195, 271, 367]) {
+    assert.ok(
+      await ui(
+        'setSidebar(' +
+          width +
+          ");$('treeTools').children.length===3 && $('treeTools').getBoundingClientRect().right <= $('collapse').getBoundingClientRect().left && $('collapse').offsetWidth>25 && $('treeTools').offsetWidth>=60",
+      ),
+    )
+  }
+  await ui('setSidebar(null)')
+  console.log(
+    'PASS: branch isolation, nested expand, locate through search, case toggle and toolbar sizing',
+  )
   await ui("$('cancel').click()")
   console.log(
     'PASS: environment prefix, pointer resize/reset, scoped drag import, recursive folder and single operation export, dependencies and JSON download',

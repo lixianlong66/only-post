@@ -351,6 +351,7 @@ function openRow(r, mode, done) {
   else detail(r, finish)
 }
 function select(x) {
+  selectedNode = null
   selection++
   t = x
   draw()
@@ -439,6 +440,7 @@ function folderNames() {
   ]
 }
 function switchSide(s) {
+  selectedNode = null
   side = s
   if (s === '请求历史' || s === '回收站') loadDomain(s === '请求历史' ? 'history' : 'trash', tree)
   document.body.classList.remove('compact')
@@ -456,6 +458,8 @@ function tree() {
   const rail = $('rail')
   drawRail(rail)
   $('sideTitle').textContent = side
+  $('treeTools').hidden = side !== '接口管理'
+  updateTreeTools()
   const list = $('list')
   list.replaceChildren()
   const q = val('search').toLowerCase(),
@@ -1462,7 +1466,10 @@ $('env').onchange = () => {
   persist('env')
   draw()
 }
-$('search').oninput = tree
+$('search').oninput = () => {
+  selectedNode = null
+  tree()
+}
 for (let f of ['name', 'url', 'method'])
   $(f).oninput = () => {
     t.data[f] = val(f)
@@ -1568,6 +1575,7 @@ call('bootstrap', {}, (data) => {
   installWorkspace(data)
 })
 function installWorkspace(data) {
+  selectedNode = null
   projects = data.projects
   projectSession = data.session
   projectLabel()

@@ -152,6 +152,37 @@ function paintProjects() {
       p.name,
     )
     tintProject(open, p.id)
+    const copy = btn(
+      card,
+      icon('copy'),
+      async () => {
+        try {
+          await navigator.clipboard.writeText(p.id)
+        } catch {
+          const field = document.createElement('input')
+          field.value = p.id
+          field.style.cssText = 'position:fixed;left:-9999px'
+          card.append(field)
+          field.select()
+          let copied = false
+          try {
+            copied = document.execCommand('copy')
+          } finally {
+            field.remove()
+            copy.focus()
+          }
+          if (!copied) {
+            window.prompt('请手动复制项目 ID', p.id)
+            return
+          }
+        }
+        copy.textContent = '✓'
+        setTimeout(() => { copy.innerHTML = icon('copy') }, 1500)
+      },
+      'projectCopy',
+      '复制项目 ID',
+    )
+    copy.setAttribute('aria-label', '复制项目 ID')
     const star = btn(
       card,
       icon('star'),
@@ -175,7 +206,6 @@ function projectDialog(p, files) {
     p ? '重命名项目' : files ? '导入项目' : '新建项目',
     field('项目名称', 'projectName', name, '例如 RBAC') +
       (files ? '<p>先创建项目，再预览并导入接口。取消导入会保留空项目。</p>' : '') +
-      (!p && $('ai').classList.contains('live') ? '<p>切换项目后将关闭 AI 控制。</p>' : '') +
       '<p class="err" id="projectError" role="alert"></p>',
     () => {
       changeProject(
